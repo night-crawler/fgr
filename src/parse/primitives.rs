@@ -1,14 +1,11 @@
-use std::str::FromStr as _;
-
 use chrono::Duration;
 use globset::GlobBuilder;
-use itertools::Itertools as _;
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_while};
+use nom::bytes::complete::{tag, take_while1};
 use nom::character::complete::{char, one_of};
 use nom::combinator::{cut, map_opt, map_res, opt, recognize};
-use nom::error::{Error, ErrorKind, FromExternalError as _};
-use nom::sequence::{delimited, preceded};
+use nom::error::{Error, ErrorKind};
+use nom::sequence::preceded;
 use nom::{IResult, Parser as _};
 use regex::RegexBuilder;
 
@@ -19,14 +16,6 @@ use crate::parse::match_pattern::MatchPattern;
 use crate::parse::size_unit::SizeUnit;
 use crate::parse::time_unit::TimeUnit;
 use crate::parse::util::{parse_enum_alias, ws};
-
-const SINGLE_QUOTE_CHAR: char = '\'';
-const SINGLE_QUOTE_BYTE: u8 = b'\'';
-
-const DOUBLE_QUOTE_CHAR: char = '"';
-const DOUBLE_QUOTE_BYTE: u8 = b'"';
-
-const BACK_SLASH_BYTE: u8 = b'\\';
 
 fn parse_decimal(input: &str) -> IResult<&str, u64> {
     let mut value = 0_u64;
@@ -98,56 +87,37 @@ pub fn parse_duration(input: &str) -> IResult<&str, Duration> {
 }
 
 pub fn parse_size_unit(input: &str) -> IResult<&str, SizeUnit> {
-    map_res(ws(parse_enum_alias::<SizeUnit>()), SizeUnit::from_str).parse(input)
+    ws(parse_enum_alias::<SizeUnit>).parse(input)
 }
 
 pub fn parse_time_unit(input: &str) -> IResult<&str, TimeUnit> {
-    map_res(ws(parse_enum_alias::<TimeUnit>()), TimeUnit::from_str).parse(input)
+    ws(parse_enum_alias::<TimeUnit>).parse(input)
 }
 
 pub fn parse_file_type(input: &str) -> IResult<&str, FileType> {
-    map_res(ws(parse_enum_alias::<FileType>()), FileType::from_str).parse(input)
+    ws(parse_enum_alias::<FileType>).parse(input)
 }
 
 pub fn parse_attribute_name(input: &str) -> IResult<&str, AttributeToken> {
-    map_res(ws(parse_enum_alias::<AttributeToken>()), AttributeToken::from_str)
-        .parse(input)
-}
-
-pub fn parse_first_non_escaped_quote(
-    quote: u8,
-) -> impl FnMut(&str) -> IResult<&str, &str> {
-    move |input: &str| {
-        let bytes = input.as_bytes();
-
-        for (index, (&left, &right)) in bytes.iter().tuple_windows().enumerate() {
-            if right == quote && left != BACK_SLASH_BYTE {
-                return Ok((&input[index + 1..], &input[..index + 1]));
-            }
-        }
-
-        Ok(("", input))
-    }
+    ws(parse_enum_alias::<AttributeToken>).parse(input)
 }
 
 pub fn parse_quote_escaped_string(input: &str) -> IResult<&str, &str> {
-    let single_quote = delimited(
-        char(SINGLE_QUOTE_CHAR),
-        parse_first_non_escaped_quote(SINGLE_QUOTE_BYTE),
-        char(SINGLE_QUOTE_CHAR),
-    );
-    let double_quote = delimited(
-        char(DOUBLE_QUOTE_CHAR),
-        parse_first_non_escaped_quote(DOUBLE_QUOTE_BYTE),
-        char(DOUBLE_QUOTE_CHAR),
-    );
-
-    alt((single_quote, double_quote)).parse(input)
+    let (body, quote) = one_of("'\"").parse(input)?;
+    let mut escaped = false;
+    for (offset, ch) in body.char_indices() {
+        if ch == quote && !escaped {
+            return Ok((&body[offset + 1..], &body[..offset]));
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    // Once an opening quote is consumed, this cannot be a bare glob.
+    Err(nom::Err::Failure(Error::new(input, ErrorKind::Escaped)))
 }
 
 pub fn parse_pattern_till_first_space(input: &str) -> IResult<&str, (bool, &str)> {
     let (input, pattern) =
-        take_while(|ch: char| !ch.is_whitespace() && !"()".contains(ch))(input)?;
+        take_while1(|ch: char| !ch.is_whitespace() && !"()".contains(ch))(input)?;
 
     Ok((input, (false, pattern)))
 }
@@ -157,14 +127,12 @@ pub fn parse_glob_pattern(input: &str) -> IResult<&str, MatchPattern> {
         alt((parse_ignore_case_quote_escaped_string, parse_pattern_till_first_space))
             .parse(input)?;
 
-    match GlobBuilder::new(pattern).case_insensitive(ignore_case).build() {
-        Ok(glob) => Ok((input, glob.into())),
-        Err(err) => Err(nom::Err::Error(nom::error::Error::from_external_error(
-            input,
-            ErrorKind::Alt,
-            err,
-        ))),
-    }
+    let glob = GlobBuilder::new(pattern)
+        .case_insensitive(ignore_case)
+        .build()
+        .and_then(MatchPattern::try_from)
+        .map_err(|_| nom::Err::Failure(Error::new(pattern, ErrorKind::MapRes)))?;
+    Ok((input, glob))
 }
 
 pub fn parse_ignore_case_quote_escaped_string(
@@ -179,26 +147,15 @@ pub fn parse_ignore_case_quote_escaped_string(
 pub fn parse_regex_pattern(input: &str) -> IResult<&str, MatchPattern> {
     let (input, (ignore_case, pattern)) =
         preceded(char('r'), parse_ignore_case_quote_escaped_string).parse(input)?;
-    compile_regex(input, ignore_case, pattern)
+    let regex = RegexBuilder::new(pattern)
+        .case_insensitive(ignore_case)
+        .build()
+        .map_err(|_| nom::Err::Failure(Error::new(pattern, ErrorKind::MapRes)))?;
+    Ok((input, regex.into()))
 }
 
 pub fn parse_pattern(input: &str) -> IResult<&str, MatchPattern> {
     alt((parse_regex_pattern, parse_glob_pattern)).parse(input)
-}
-
-fn compile_regex<'a>(
-    input: &'a str,
-    ignore_case: bool,
-    pattern: &str,
-) -> IResult<&'a str, MatchPattern> {
-    match RegexBuilder::new(pattern).case_insensitive(ignore_case).build() {
-        Ok(rx) => Ok((input, MatchPattern::Regex(rx))),
-        Err(err) => Err(nom::Err::Error(nom::error::Error::from_external_error(
-            input,
-            ErrorKind::Alt,
-            err,
-        ))),
-    }
 }
 
 #[cfg(test)]
@@ -269,7 +226,7 @@ mod test_primitives {
     #[test]
     fn glob_pattern() {
         fn g(pattern: &str) -> MatchPattern {
-            MatchPattern::Glob(Glob::new(pattern).unwrap().compile_matcher())
+            MatchPattern::try_from(Glob::new(pattern).unwrap()).unwrap()
         }
 
         assert_eq!(
@@ -286,15 +243,17 @@ mod test_primitives {
         assert_eq!(parse_glob_pattern(r"sample?*="), Ok(("", g("sample?*="))));
 
         assert_eq!(parse_glob_pattern("\"a json\""), Ok(("", g("a json"))));
+        assert_eq!(parse_glob_pattern("'' tail"), Ok((" tail", g(""))));
+        assert_eq!(parse_glob_pattern(r"'a\\' tail"), Ok((" tail", g(r"a\\"))));
     }
 
     #[test]
     fn case_insensitive_glob() {
-        fn g(pattern: &str) -> MatchPattern {
-            GlobBuilder::new(pattern).case_insensitive(true).build().unwrap().into()
-        }
-
-        assert_eq!(parse_glob_pattern(r"i'sample?*='"), Ok(("", g("sample?*="))));
+        let (rest, glob) = parse_glob_pattern(r"i'sample?*='").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(glob.to_string(), "sample?*=");
+        assert!(glob.is_match("SAMPLE.json="));
+        assert!(!glob.is_match("sample="));
     }
 
     #[test]
@@ -323,5 +282,15 @@ mod test_primitives {
     #[test]
     fn pattern_till_first_space() {
         assert_eq!(parse_pattern_till_first_space("sample"), Ok(("", (false, "sample"))));
+    }
+
+    #[test]
+    fn bare_glob_prefixes_are_not_modifiers() {
+        for pattern in ["r", "i", "ri", "image*", "r*.rs", "rice"] {
+            assert_eq!(
+                parse_pattern(pattern),
+                Ok(("", MatchPattern::try_from(Glob::new(pattern).unwrap()).unwrap()))
+            );
+        }
     }
 }

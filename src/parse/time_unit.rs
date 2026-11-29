@@ -2,7 +2,7 @@ use chrono::Duration;
 
 use crate::mk_filter_enum;
 
-mk_filter_enum!(TimeUnit, TIME_UNIT_ALIASES, [
+mk_filter_enum!(TimeUnit, [
     Second: "s", "secs",
     Minute: "m", "min", "mins", "minute",
     Hour: "h", "hour",

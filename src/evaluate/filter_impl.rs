@@ -2,24 +2,15 @@ use std::fs::OpenOptions;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::prelude::PermissionsExt as _;
 
-use globset::GlobMatcher;
-use lazy_static::lazy_static;
 use timeout_readwrite::TimeoutReader;
 
 use crate::Evaluate;
 use crate::errors::GenericError;
-use crate::evaluate::NOW;
-use crate::evaluate::traits::DurationOffsetExt as _;
 use crate::parse::comparison::Comparison;
 use crate::parse::file_type::FileType;
 use crate::parse::filter::Filter;
 use crate::walk::entry_type::EntryType;
 use crate::walk::traits::DirEntryWrapperExt;
-
-lazy_static! {
-    static ref PAGEMAP_FILTER: GlobMatcher =
-        globset::Glob::new("/proc/**/pagemap").unwrap().compile_matcher();
-}
 
 impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
     fn evaluate(&self, entry: &E) -> Result<bool, GenericError> {
@@ -39,15 +30,15 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
                 }
 
                 let file = OpenOptions::new().read(true).open(entry.get_path())?;
-                let reader = TimeoutReader::new(file, std::time::Duration::from_secs(1));
-                let mut reader = BufReader::new(reader);
+                let mut reader =
+                    TimeoutReader::new(file, std::time::Duration::from_secs(1));
+                let mut buf = [0; 8192];
+                let len =
+                    usize::try_from(entry.get_size()).unwrap_or(buf.len()).min(buf.len());
+                let buf = &mut buf[..len];
+                reader.read_exact(buf)?;
 
-                let len = usize::try_from(entry.get_size().min(8192))
-                    .expect("buffer length is at most 8192");
-                let mut buf = vec![0; len];
-                reader.read_exact(&mut buf)?;
-
-                let file_type: FileType = if let Some(file_type) = infer::get(&buf) {
+                let file_type: FileType = if let Some(file_type) = infer::get(buf) {
                     file_type.matcher_type()
                 } else {
                     return Ok(false);
@@ -62,16 +53,10 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
                 Ok(result)
             }
             Self::AccessTime { value, comparison } => {
-                let file_atime = entry.get_atime()?;
-                let user_time = value.add_to(*NOW);
-
-                Ok(comparison.evaluate(&file_atime, &user_time))
+                Ok(comparison.evaluate(&entry.get_atime()?, value.cutoff()))
             }
             Self::ModificationTime { value, comparison } => {
-                let file_mtime = entry.get_mtime()?;
-                let user_time = value.add_to(*NOW);
-
-                Ok(comparison.evaluate(&file_mtime, &user_time))
+                Ok(comparison.evaluate(&entry.get_mtime()?, value.cutoff()))
             }
             Self::Name { value, comparison } => {
                 let is_match = value.is_match(entry.get_name().to_string_lossy());
@@ -94,7 +79,7 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
                 let path = entry.get_path();
 
                 // skip pagemap because OOM Killer will NOT end our misery
-                if PAGEMAP_FILTER.is_match(path) {
+                if path.starts_with("/proc") && path.ends_with("pagemap") {
                     return Ok(false);
                 }
 
@@ -122,12 +107,11 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
                 Ok(comparison.evaluate(&entry.get_group_id()?, value))
             }
             Self::Permissions { value, comparison } => {
-                let msb = 32 - value.mode().leading_zeros();
-                let mask = (1 << msb) - 1;
+                let mode = value.mode();
+                let mask = u32::MAX.unbounded_shr(mode.leading_zeros());
 
                 let file_permissions = entry.get_permissions()?;
-                Ok(comparison
-                    .evaluate(&(file_permissions.mode() & mask), &(value.mode() & mask)))
+                Ok(comparison.evaluate(&(file_permissions.mode() & mask), &mode))
             }
 
             #[cfg(test)]
@@ -138,14 +122,15 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
     use std::io::Write as _;
-    use std::ops::Add as _;
     #[cfg(target_os = "linux")]
     use std::os::linux::fs::MetadataExt as _;
 
     #[cfg(target_os = "macos")]
     use std::os::macos::fs::MetadataExt as _;
 
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
     use chrono::Duration;
@@ -153,14 +138,15 @@ mod tests {
     use crate::Evaluate as _;
     use crate::parse::comparison::Comparison;
     use crate::parse::file_type::FileType;
-    use crate::parse::filter::Filter;
+    use crate::parse::filter::{Filter, RelativeTime};
     use crate::test_utils::DirEntryMock;
     use crate::walk::entry_type::EntryType;
 
     #[test]
     fn name() {
         let glob = globset::Glob::new("sample").unwrap();
-        let filter = Filter::Name { comparison: Comparison::Eq, value: glob.into() };
+        let filter =
+            Filter::Name { comparison: Comparison::Eq, value: glob.try_into().unwrap() };
 
         let mut entry = DirEntryMock::default().set_file("sample".into());
 
@@ -232,42 +218,25 @@ mod tests {
 
     #[test]
     fn time() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let file_atime = file.path().metadata().unwrap().accessed().unwrap();
-        let mut entry = DirEntryMock::default()
-            .set_atime(file_atime)
-            .set_file(file.path().into())
-            .set_mtime(file_atime);
+        let now = RelativeTime::from_now(Duration::zero()).unwrap();
+        let entry =
+            DirEntryMock::default().set_atime(*now.cutoff()).set_mtime(*now.cutoff());
 
-        let filters = [
-            Filter::AccessTime { value: Duration::zero(), comparison: Comparison::Lte },
-            Filter::ModificationTime {
-                value: Duration::zero(),
-                comparison: Comparison::Lte,
-            },
-        ];
-
-        for filter in &filters {
-            let result = filter.evaluate(&entry);
-            assert!(result.is_ok(), "{:?}; {:?}", filter, &result);
-            assert!(result.unwrap(), "{:?}", filter)
-        }
-
-        entry = entry
-            .set_mtime(file_atime.add(std::time::Duration::from_secs(86400)))
-            .set_atime(file_atime.add(std::time::Duration::from_secs(86400)));
-
-        for filter in &filters {
-            let result = filter.evaluate(&entry);
-            assert!(result.is_ok(), "{:?}; {:?}", filter, &result);
-            assert!(!result.unwrap(), "{:?}", filter)
+        for (offset, expected) in [(-1, false), (0, true), (1, true)] {
+            let value = RelativeTime::from_now(Duration::seconds(offset)).unwrap();
+            for filter in [
+                Filter::AccessTime { value: value.clone(), comparison: Comparison::Lte },
+                Filter::ModificationTime { value, comparison: Comparison::Lte },
+            ] {
+                assert_eq!(filter.evaluate(&entry).unwrap(), expected, "{filter}");
+            }
         }
     }
 
     #[test]
     fn extension() {
         let filter = Filter::Extension {
-            value: globset::Glob::new("txt").unwrap().into(),
+            value: globset::Glob::new("txt").unwrap().try_into().unwrap(),
             comparison: Comparison::Eq,
         };
         let mut entry = DirEntryMock::default().set_file("long_sample_long.txt".into());
@@ -285,7 +254,7 @@ mod tests {
     #[test]
     fn contains() {
         let filter = Filter::Contains {
-            value: globset::Glob::new("*amp*").unwrap().into(),
+            value: globset::Glob::new("*amp*").unwrap().try_into().unwrap(),
             comparison: Comparison::Eq,
         };
         let mut file = tempfile::NamedTempFile::new().unwrap();
@@ -320,11 +289,8 @@ mod tests {
 
     #[test]
     fn group() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let gid = file.as_file().metadata().unwrap().st_gid();
-
-        let filter = Filter::Group { value: gid + 1000, comparison: Comparison::Lte };
-        let entry = DirEntryMock::default().set_group_id(gid);
+        let filter = Filter::Group { value: 42, comparison: Comparison::Eq };
+        let entry = DirEntryMock::default().set_group_id(42).set_user_id(1000);
 
         let result = filter.evaluate(&entry);
         assert!(result.is_ok());
@@ -333,18 +299,16 @@ mod tests {
 
     #[test]
     fn permissions() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let permissions = file.as_file().metadata().unwrap().permissions();
-
-        let filter = Filter::Permissions {
-            value: permissions.clone(),
-            comparison: Comparison::Lte,
-        };
+        let permissions = Permissions::from_mode(0o104755);
         let entry = DirEntryMock::default().set_permissions(permissions);
-
-        let result = filter.evaluate(&entry);
-        assert!(result.is_ok());
-        assert!(result.unwrap());
+        let cases = [(0, true), (0o755, true), (0o4755, true), (0o6755, false)];
+        for (mode, expected) in cases {
+            let filter = Filter::Permissions {
+                value: Permissions::from_mode(mode),
+                comparison: Comparison::Eq,
+            };
+            assert_eq!(filter.evaluate(&entry).unwrap(), expected);
+        }
     }
 
     #[test]
@@ -352,7 +316,7 @@ mod tests {
         let filter = Filter::Bool { value: true, comparison: Comparison::Eq };
 
         // does not depend on entry values
-        let result = filter.evaluate(&DirEntryMock::default().set_bool(true));
+        let result = filter.evaluate(&DirEntryMock::default());
         assert!(result.is_ok());
         assert!(result.unwrap());
     }

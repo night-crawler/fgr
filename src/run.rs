@@ -1,42 +1,30 @@
-use std::io::{LineWriter, Stderr, Stdout, Write};
+use std::io::{self, LineWriter, Write};
 use std::os::unix::ffi::OsStrExt as _;
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ignore::{DirEntry, WalkState};
+use ignore::{DirEntry, WalkParallel, WalkState};
+use kanal::{ReceiveErrorTimeout, Receiver, Sender};
 
 use crate::evaluate::execution_manager::ExecutionManager;
 use crate::{Evaluate as _, GenericError};
 
-#[derive(Eq, PartialEq)]
-pub enum ProcessStatus {
-    InProgress,
-    SendError,
-    Cancelled,
-}
-
-#[derive(Debug)]
-pub enum EntryMessage {
+enum EntryMessage {
     Success(DirEntry),
     Error(DirEntry, GenericError),
-    Init,
 }
 
-pub fn spawn_senders(
-    status: &Arc<Mutex<ProcessStatus>>,
+fn walk_entries(
+    walk: WalkParallel,
     plan: &ExecutionManager,
-    sender: kanal::Sender<EntryMessage>,
-    parallel_walker: ignore::WalkParallel,
+    sender: &Sender<EntryMessage>,
+    stopped: &AtomicBool,
 ) {
-    parallel_walker.run(move || {
-        let status = Arc::clone(status);
-        let sender = sender.clone();
-
-        sender.send(EntryMessage::Init).unwrap();
-
+    walk.run(|| {
         Box::new(move |entry| {
-            if !status.lock().unwrap().eq(&ProcessStatus::InProgress) {
+            if stopped.load(Ordering::Relaxed) {
                 return WalkState::Quit;
             }
 
@@ -60,7 +48,7 @@ pub fn spawn_senders(
             };
 
             if sender.send(message).is_err() {
-                *status.lock().unwrap() = ProcessStatus::SendError;
+                // The output loop has already stopped.
                 return WalkState::Quit;
             }
 
@@ -69,123 +57,101 @@ pub fn spawn_senders(
     })
 }
 
-trait LineWriterExt {
-    fn write_line(&mut self, buf: impl AsRef<[u8]>) -> Result<(), std::io::Error>;
-    fn write_line_sep(
-        &mut self,
-        buf: impl AsRef<[u8]>,
-        sep: u8,
-    ) -> Result<(), std::io::Error>;
-}
-
-impl<T: Write> LineWriterExt for LineWriter<T> {
-    #[inline(always)]
-    fn write_line(&mut self, buf: impl AsRef<[u8]>) -> Result<(), std::io::Error> {
-        self.write_line_sep(buf, b'\n')
-    }
-
-    #[inline(always)]
-    fn write_line_sep(
-        &mut self,
-        buf: impl AsRef<[u8]>,
-        sep: u8,
-    ) -> Result<(), std::io::Error> {
-        self.write_all(buf.as_ref())?;
-        self.write_all(&[sep])?;
-        Ok(())
-    }
-}
-
-pub struct EntryReceiver {
-    status: Arc<Mutex<ProcessStatus>>,
-    receiver: kanal::Receiver<EntryMessage>,
-    stdout: LineWriter<Stdout>,
-    stderr: LineWriter<Stderr>,
-    recv_timeout: Duration,
+fn receive_entries(
+    receiver: &Receiver<EntryMessage>,
+    stopped: &AtomicBool,
     separator: u8,
-}
-
-impl EntryReceiver {
-    pub fn new(
-        print0: bool,
-        stdout_capacity: usize,
-        stderr_capacity: usize,
-        receiver: kanal::Receiver<EntryMessage>,
-        recv_timeout: Duration,
-        status: &Arc<Mutex<ProcessStatus>>,
-    ) -> Self {
-        let stdout = LineWriter::with_capacity(stdout_capacity, std::io::stdout());
-        let stderr = LineWriter::with_capacity(stderr_capacity, std::io::stderr());
-
-        let separator = if print0 { b'\0' } else { b'\n' };
-
-        Self {
-            separator,
-            stdout,
-            stderr,
-            receiver,
-            recv_timeout,
-            status: Arc::clone(status),
-        }
-    }
-
-    fn receive(&mut self) -> Result<(), kanal::ReceiveErrorTimeout> {
-        match self.receiver.recv_timeout(self.recv_timeout) {
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> io::Result<()> {
+    while !stopped.load(Ordering::Relaxed) {
+        match receiver.recv_timeout(Duration::from_millis(100)) {
             Ok(EntryMessage::Success(entry)) => {
-                // write the name without converting it to utf8
-                let write_result = self
-                    .stdout
-                    .write_line_sep(entry.path().as_os_str().as_bytes(), self.separator);
-
-                if write_result.is_err() {
-                    let _ = self.stderr.write_line("Failed to write to stdout");
-                    *self.status.lock().unwrap() = ProcessStatus::SendError;
-                }
-            }
-            Ok(EntryMessage::Init) => {
-                self.stdout.flush().unwrap();
+                stdout.write_all(entry.path().as_os_str().as_bytes())?;
+                stdout.write_all(&[separator])?;
             }
             Ok(EntryMessage::Error(entry, error)) => {
-                // write the name without converting it to utf8
-                let _ = self.stderr.write_line(entry.path().as_os_str().as_bytes());
-                let _ = self.stderr.write_line(format!("\t{:?}", error));
+                stderr.write_all(entry.path().as_os_str().as_bytes())?;
+                writeln!(stderr, "\n\t{error:?}")?;
             }
-            Err(kanal::ReceiveErrorTimeout::Timeout) => {
-                let _ = self.stdout.flush();
-                let _ = self.stderr.flush();
+            Err(ReceiveErrorTimeout::Timeout) => {
+                stdout.flush()?;
+                stderr.flush()?;
             }
-            Err(err) => {
-                return Err(err);
-            }
+            // Dropping the last sender also wakes a waiting receiver with Closed.
+            Err(ReceiveErrorTimeout::SendClosed | ReceiveErrorTimeout::Closed) => break,
         }
-
-        Ok(())
     }
-
-    pub fn receive_all(mut self) -> JoinHandle<i32> {
-        std::thread::spawn(move || {
-            loop {
-                if !self.status.lock().unwrap().eq(&ProcessStatus::InProgress) {
-                    break 1;
-                }
-
-                // TODO: check for other errors
-                if self.receive().is_err() {
-                    break 0;
-                }
-            }
-        })
-    }
+    let stdout_result = stdout.flush();
+    let stderr_result = stderr.flush();
+    stdout_result.and(stderr_result)
 }
 
-pub fn set_int_handler(status: &Arc<Mutex<ProcessStatus>>) {
-    let status = Arc::clone(status);
+pub fn search(
+    walk: WalkParallel,
+    plan: ExecutionManager,
+    print0: bool,
+) -> io::Result<ExitCode> {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let signal_stop = Arc::clone(&stopped);
+    let mut interrupted = false;
     ctrlc::set_handler(move || {
-        if status.lock().unwrap().eq(&ProcessStatus::Cancelled) {
+        if interrupted {
             std::process::exit(130);
         }
-
-        *status.lock().unwrap() = ProcessStatus::Cancelled;
+        interrupted = true;
+        signal_stop.store(true, Ordering::Relaxed);
     })
-    .unwrap();
+    .map_err(io::Error::other)?;
+
+    let (sender, receiver) = kanal::unbounded();
+    let walk_stop = Arc::clone(&stopped);
+    let walker = std::thread::Builder::new()
+        .spawn(move || walk_entries(walk, &plan, &sender, &walk_stop))?;
+
+    let separator = if print0 { b'\0' } else { b'\n' };
+    let output = receive_entries(
+        &receiver,
+        &stopped,
+        separator,
+        &mut LineWriter::with_capacity(10 * 1024, io::stdout().lock()),
+        &mut io::stderr(),
+    );
+    if output.is_err() {
+        stopped.store(true, Ordering::Relaxed);
+    }
+    drop(receiver);
+    let traversal =
+        walker.join().map_err(|_| io::Error::other("file traversal thread panicked"));
+    output?;
+    traversal?;
+    Ok(if stopped.load(Ordering::Relaxed) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_flush_errors_are_reported() -> io::Result<()> {
+        let (sender, receiver) = kanal::unbounded();
+        drop(sender);
+        let mut backing = [];
+        let mut output = io::BufWriter::new(&mut backing[..]);
+        output.write_all(b"path\0")?;
+        let error = receive_entries(
+            &receiver,
+            &AtomicBool::new(false),
+            b'\0',
+            &mut output,
+            &mut io::sink(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        Ok(())
+    }
 }

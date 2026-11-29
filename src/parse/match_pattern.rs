@@ -3,24 +3,28 @@ use std::fmt::{Debug, Display, Formatter};
 #[derive(Clone)]
 pub enum MatchPattern {
     Regex(regex::Regex),
-    Glob(globset::GlobMatcher),
+    Glob { pattern: Box<str>, matcher: globset::GlobSet },
 }
 
 impl PartialEq<Self> for MatchPattern {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Regex(this), Self::Regex(other)) => this.as_str() == other.as_str(),
-            (Self::Glob(this), Self::Glob(other)) => {
-                this.glob().to_string() == other.glob().to_string()
+            (Self::Glob { pattern: this, .. }, Self::Glob { pattern: other, .. }) => {
+                this == other
             }
-            unexpected => panic!("Unexpected: {unexpected:?}"),
+            _ => false,
         }
     }
 }
 
-impl From<globset::Glob> for MatchPattern {
-    fn from(g: globset::Glob) -> Self {
-        Self::Glob(g.compile_matcher())
+impl TryFrom<globset::Glob> for MatchPattern {
+    type Error = globset::Error;
+
+    fn try_from(glob: globset::Glob) -> Result<Self, Self::Error> {
+        // Unlike Glob::compile_matcher, GlobSet propagates regex compilation errors.
+        let matcher = globset::GlobSet::new([&glob])?;
+        Ok(Self::Glob { pattern: glob.glob().into(), matcher })
     }
 }
 
@@ -36,7 +40,7 @@ impl Display for MatchPattern {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             MatchPattern::Regex(rx) => write!(f, "{}", rx.as_str()),
-            MatchPattern::Glob(matcher) => write!(f, "{}", matcher.glob()),
+            MatchPattern::Glob { pattern, .. } => f.write_str(pattern),
         }
     }
 }
@@ -54,7 +58,20 @@ impl MatchPattern {
     {
         match self {
             MatchPattern::Regex(rx) => rx.is_match(text.as_ref()),
-            MatchPattern::Glob(glob) => glob.is_match(text.as_ref()),
+            MatchPattern::Glob { matcher, .. } => matcher.is_match(text.as_ref()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn different_pattern_kinds_are_unequal() {
+        let glob = MatchPattern::try_from(globset::Glob::new("a").unwrap()).unwrap();
+        let regex = MatchPattern::from(regex::Regex::new("a").unwrap());
+        assert_ne!(regex, glob);
+        assert_ne!(glob, regex);
     }
 }

@@ -1,6 +1,6 @@
 use crate::mk_filter_enum;
 
-mk_filter_enum!(SizeUnit, SIZE_UNIT_ALIASES, [
+mk_filter_enum!(SizeUnit, [
     Byte: "B", "b",
     Kilobyte: "Kb", "K",
     Megabyte: "Mb", "M",

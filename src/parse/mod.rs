@@ -1,10 +1,11 @@
 use nnf::parse_tree::ExpressionNode;
 use nnf::{e_and, e_leaf, e_not, e_or};
-use nom::multi::many0;
-use nom::{
-    IResult, Parser as _, branch::alt, bytes::complete::tag, character::complete::char,
-    combinator::map, sequence::delimited,
-};
+use nom::bytes::complete::tag;
+use nom::character::complete::char;
+use nom::combinator::opt;
+use nom::error::{Error, ErrorKind};
+use nom::multi::many0_count;
+use nom::{IResult, Parser as _};
 
 use crate::errors::GenericError;
 use crate::parse::filter::Filter;
@@ -30,63 +31,79 @@ fn parse_attribute(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
     Ok((input, e_leaf!(filter)))
 }
 
-fn parse_parens(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    let expressions = delimited(ws(char('(')), parse_or, ws(char(')')));
-    ws(expressions).parse(input)
+const MAX_NESTING: usize = 16;
+const MAX_OPERANDS: usize = 64;
+
+struct QueryParser {
+    remaining_operands: usize,
 }
 
-fn parse_parens_or_attribute(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    alt((parse_parens, parse_attribute, parse_not)).parse(input)
-}
+impl QueryParser {
+    fn parse_operand<'a>(
+        &mut self,
+        input: &'a str,
+        depth: usize,
+    ) -> IResult<&'a str, ExpressionNode<Filter>> {
+        self.remaining_operands = self
+            .remaining_operands
+            .checked_sub(1)
+            .ok_or_else(|| nom::Err::Failure(Error::new(input, ErrorKind::TooLarge)))?;
 
-#[rustfmt::skip]
-fn parse_not(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    let (input, _) = ws(tag("not")).parse(input)?;
-    map(
-        alt((
-            parse_attribute,
-            parse_parens_or_attribute
-        )),
-        |expression| e_not!(expression),
-    ).parse(input)
-}
+        let (input, not_count) = many0_count(ws(tag("not"))).parse(input)?;
+        let (input, opening) = opt(ws(char('('))).parse(input)?;
+        let (input, operand) = if opening.is_some() {
+            if depth >= MAX_NESTING {
+                return Err(nom::Err::Failure(Error::new(input, ErrorKind::TooLarge)));
+            }
+            let (input, expression) = self.parse_or(input, depth + 1)?;
+            let (input, _) = ws(char(')')).parse(input)?;
+            (input, expression)
+        } else {
+            parse_attribute(input)?
+        };
 
-fn parse_or(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    let (input, left) = parse_and(input)?;
-    let (input, expressions) = many0((ws(tag("or")), parse_and)).parse(input)?;
+        Ok((input, if not_count.is_multiple_of(2) { operand } else { e_not!(operand) }))
+    }
 
-    Ok((input, parse_expression(left, expressions)))
-}
+    fn parse_or<'a>(
+        &mut self,
+        input: &'a str,
+        depth: usize,
+    ) -> IResult<&'a str, ExpressionNode<Filter>> {
+        let (mut input, mut left) = self.parse_and(input, depth)?;
+        while let (rest, Some(_)) = opt(ws(tag("or"))).parse(input)? {
+            let (tail, right) = self.parse_and(rest, depth)?;
+            left = e_or!(left, right);
+            input = tail;
+        }
+        Ok((input, left))
+    }
 
-fn parse_and(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    let (input, left) = parse_parens_or_attribute(input)?;
-    let (input, expressions) =
-        many0((ws(tag("and")), parse_parens_or_attribute)).parse(input)?;
-
-    Ok((input, parse_expression(left, expressions)))
-}
-
-#[rustfmt::skip]
-fn parse_expression(expr: ExpressionNode<Filter>, rem: Vec<(&str, ExpressionNode<Filter>)>) -> ExpressionNode<Filter> {
-    rem.into_iter().fold(
-        expr,
-        |acc, val| parse_operator(val, acc),
-    )
-}
-
-fn parse_operator(
-    (operator, expression_right): (&str, ExpressionNode<Filter>),
-    expression_left: ExpressionNode<Filter>,
-) -> ExpressionNode<Filter> {
-    match operator {
-        "and" => e_and!(expression_left, expression_right),
-        "or" => e_or!(expression_left, expression_right),
-        _ => panic!("Unknown operator: {operator}"),
+    fn parse_and<'a>(
+        &mut self,
+        input: &'a str,
+        depth: usize,
+    ) -> IResult<&'a str, ExpressionNode<Filter>> {
+        let (mut input, mut left) = self.parse_operand(input, depth)?;
+        while let (rest, Some(_)) = opt(ws(tag("and"))).parse(input)? {
+            let (tail, right) = self.parse_operand(rest, depth)?;
+            left = e_and!(left, right);
+            input = tail;
+        }
+        Ok((input, left))
     }
 }
 
 pub fn query(input: &str) -> Result<ExpressionNode<Filter>, GenericError> {
-    let (remainder, expression) = parse_or(input)?;
+    let mut parser = QueryParser { remaining_operands: MAX_OPERANDS };
+    let (remainder, expression) = parser.parse_or(input, 0).map_err(|err| match err {
+        nom::Err::Failure(error) if error.code == ErrorKind::TooLarge => {
+            GenericError::NomError(format!(
+                "query exceeds {MAX_NESTING} nested groups or {MAX_OPERANDS} operands"
+            ))
+        }
+        other => other.into(),
+    })?;
     if !remainder.trim().is_empty() {
         return Err(GenericError::SomeTokensWereNotParsed(remainder.to_owned()));
     }
@@ -101,7 +118,7 @@ mod test {
 
     use crate::parse::comparison::Comparison;
     use crate::parse::file_type::FileType;
-    use crate::parse::filter::Filter;
+    use crate::parse::filter::{Filter, RelativeTime};
 
     use super::*;
 
@@ -125,7 +142,7 @@ mod test {
             Ok((
                 "",
                 e_leaf!(Filter::ModificationTime {
-                    value: Duration::days(-2),
+                    value: RelativeTime::from_now(Duration::days(-2)).unwrap(),
                     comparison: Comparison::Lte,
                 })
             ))
@@ -136,7 +153,7 @@ mod test {
             Ok((
                 "",
                 e_leaf!(Filter::AccessTime {
-                    value: Duration::days(-2),
+                    value: RelativeTime::from_now(Duration::days(-2)).unwrap(),
                     comparison: Comparison::Lte,
                 })
             ))
@@ -150,7 +167,10 @@ mod test {
             Ok((
                 "",
                 e_leaf!(Filter::Name {
-                    value: globset::Glob::new(".*sa mple*.json").unwrap().into(),
+                    value: globset::Glob::new(".*sa mple*.json")
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
                     comparison: Comparison::Eq,
                 })
             ))
@@ -165,6 +185,61 @@ mod test {
                     comparison: Comparison::Neq,
                 })
             ))
+        );
+    }
+
+    #[test]
+    fn invalid_patterns_do_not_fall_back_to_bare_globs() {
+        for query_text in [
+            "name=",
+            "(name=)",
+            "name='unfinished",
+            "name=i\"unfinished",
+            "name=r'unfinished",
+            "contains=ri\"unfinished",
+            "name='['",
+            "name=r'+'",
+            "name=x and contains=ri'+'",
+        ] {
+            assert!(query(query_text).is_err(), "{query_text}");
+        }
+    }
+
+    #[test]
+    fn empty_quoted_patterns_are_valid() {
+        for query_text in ["name=''", "name=i\"\"", "contains=r''", "contains=ri\"\""] {
+            assert!(query(query_text).is_ok(), "{query_text}");
+        }
+    }
+
+    #[test]
+    fn nesting_is_bounded() {
+        let at_limit =
+            format!("{}size=1B{}", "(".repeat(MAX_NESTING), ")".repeat(MAX_NESTING));
+        assert!(query(&at_limit).is_ok());
+        assert!(query(&format!("({at_limit})")).is_err());
+    }
+
+    #[test]
+    fn operands_are_bounded() {
+        let at_limit = format!("{}size=1B", "size=1B and ".repeat(MAX_OPERANDS - 1));
+        assert!(query(&at_limit).is_ok());
+        assert!(query(&format!("{at_limit} or size=1B")).is_err());
+        assert!(query(&format!("({at_limit})")).is_err());
+    }
+
+    #[test]
+    fn repeated_negations_collapse() {
+        let even = format!("{}size=1B", "not ".repeat(512));
+        assert_eq!(query(&even).unwrap(), query("size=1B").unwrap());
+        assert_eq!(query(&format!("not {even}")).unwrap(), query("not size=1B").unwrap());
+    }
+
+    #[test]
+    fn and_binds_more_tightly_than_or() {
+        assert_eq!(
+            query("size=1B or size=2B and not size=3B").unwrap(),
+            query("size=1B or (size=2B and (not size=3B))").unwrap()
         );
     }
 

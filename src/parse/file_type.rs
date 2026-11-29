@@ -1,15 +1,15 @@
 use crate::mk_filter_enum;
 use infer::MatcherType;
 
-mk_filter_enum!(FileType, FILE_TYPE_ALIASES, [
-    App: "t", "text",
-    Archive: "app",
-    Audio: "archive",
-    Book: "audio",
-    Doc: "book",
-    Font: "doc",
-    Image: "font",
-    Text: "image", "img",
+mk_filter_enum!(FileType, [
+    App: "app",
+    Archive: "archive",
+    Audio: "audio",
+    Book: "book",
+    Doc: "doc",
+    Font: "font",
+    Image: "image", "img",
+    Text: "t", "text",
     Video: "video", "vid",
     Custom: "custom"
 ]);

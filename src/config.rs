@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use ignore::{WalkBuilder, WalkParallel};
 
 use crate::evaluate::execution_manager::ExecutionManager;
 use crate::{GenericError, parse};
@@ -64,7 +66,7 @@ Examples:
 )]
 pub struct Args {
     /// A list of directories where to search
-    start_dirs: Option<Vec<String>>,
+    start_dirs: Vec<PathBuf>,
 
     /// Expression to evaluate on each file
     #[arg(short)]
@@ -114,55 +116,95 @@ pub struct Args {
     same_filesystem: Option<bool>,
 }
 
-#[derive(Debug)]
 pub struct Config {
-    pub start_dirs: Vec<PathBuf>,
     pub execution_manager: ExecutionManager,
-
-    pub threads: usize,
-
-    pub standard_filters: bool,
-    pub hidden: Option<bool>,
-    pub parents: Option<bool>,
-    pub ignore: Option<bool>,
-    pub git_ignore: Option<bool>,
-    pub git_global: Option<bool>,
-    pub git_exclude: Option<bool>,
-
-    pub same_filesystem: Option<bool>,
-
-    pub print_expression_tree: bool,
+    /// No traversal is needed when printing the expression tree.
+    pub walk: Option<WalkParallel>,
     pub print0: bool,
 }
 
 impl Config {
     pub fn build() -> Result<Self, GenericError> {
-        let args: Args = Args::parse();
+        Self::from_args(&Args::parse())
+    }
 
-        let start_dirs = if let Some(dirs) = args.start_dirs {
-            dirs.into_iter().map(PathBuf::from).collect()
-        } else {
-            vec![std::env::current_dir()?]
+    fn from_args(args: &Args) -> Result<Self, GenericError> {
+        let execution_manager = ExecutionManager::new(parse::query(&args.expression)?);
+        let walk = if args.print_expression_tree { None } else { Some(args.walk()?) };
+        Ok(Self { execution_manager, walk, print0: args.print0 })
+    }
+}
+
+impl Args {
+    fn walk(&self) -> io::Result<WalkParallel> {
+        for path in &self.start_dirs {
+            if path != Path::new("-") {
+                path.symlink_metadata().map_err(|error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                })?;
+            }
+        }
+
+        let mut dirs = self.start_dirs.iter();
+        let mut builder = match dirs.next() {
+            Some(first) => WalkBuilder::new(first),
+            None => WalkBuilder::new(std::env::current_dir()?),
         };
+        for dir in dirs {
+            builder.add(dir);
+        }
+        builder.standard_filters(self.all).threads(self.threads);
+        self.ignore_hidden.map(|yes| builder.hidden(yes));
+        self.read_parents.map(|yes| builder.parents(yes));
+        self.read_ignore.map(|yes| builder.ignore(yes));
+        self.read_git_ignore.map(|yes| builder.git_ignore(yes));
+        self.read_git_global.map(|yes| builder.git_global(yes));
+        self.read_git_exclude.map(|yes| builder.git_exclude(yes));
+        self.same_filesystem.map(|yes| builder.same_file_system(yes));
+        Ok(builder.build_parallel())
+    }
+}
 
-        Ok(Config {
-            start_dirs,
-            execution_manager: ExecutionManager::new(parse::query(&args.expression)?),
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-            threads: args.threads,
+    use super::*;
 
-            standard_filters: args.all,
-            hidden: args.ignore_hidden,
-            parents: args.read_parents,
-            ignore: args.read_ignore,
-            git_ignore: args.read_git_ignore,
-            git_global: args.read_git_global,
-            git_exclude: args.read_git_exclude,
+    #[test]
+    fn visits_each_explicit_root() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("file");
+        let link = temp.path().join("link");
+        let dir = temp.path().join("dir");
+        std::fs::write(&file, [])?;
+        std::os::unix::fs::symlink(&file, &link)?;
+        std::fs::create_dir(&dir)?;
+        let mut args = Args::try_parse_from(["fgr", "-t", "0", "-e", "depth=0"])?;
+        args.start_dirs = vec![dir, file, link, "-".into()];
+        let seen = AtomicUsize::new(0);
+        args.walk()?.run(|| {
+            Box::new(|entry| {
+                assert!(entry.is_ok());
+                seen.fetch_add(1, Ordering::Relaxed);
+                ignore::WalkState::Continue
+            })
+        });
+        assert_eq!(seen.into_inner(), args.start_dirs.len());
+        Ok(())
+    }
 
-            same_filesystem: args.same_filesystem,
-
-            print_expression_tree: args.print_expression_tree,
-            print0: args.print0,
-        })
+    #[test]
+    fn only_searches_require_existing_roots() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let mut args = Args::try_parse_from(["fgr", "-e", "depth=0"])?;
+        args.start_dirs = vec![temp.path().to_owned(), temp.path().join("missing")];
+        assert!(matches!(
+            Config::from_args(&args),
+            Err(GenericError::IoError(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
+        args.print_expression_tree = true;
+        assert!(Config::from_args(&args)?.walk.is_none());
+        Ok(())
     }
 }
