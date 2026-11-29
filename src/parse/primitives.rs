@@ -1,16 +1,15 @@
-use std::str::FromStr;
+use std::str::FromStr as _;
 
 use chrono::Duration;
 use globset::GlobBuilder;
-use itertools::Itertools;
+use itertools::Itertools as _;
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_while};
 use nom::character::complete::{char, one_of};
-use nom::combinator::{map, map_res, opt, recognize};
-use nom::error::{ErrorKind, FromExternalError};
-use nom::multi::{many0, many1};
-use nom::sequence::{delimited, preceded, terminated};
-use nom::{IResult, Parser};
+use nom::combinator::{cut, map_opt, map_res, opt, recognize};
+use nom::error::{Error, ErrorKind, FromExternalError as _};
+use nom::sequence::{delimited, preceded};
+use nom::{IResult, Parser as _};
 use regex::RegexBuilder;
 
 use crate::parse::attribute_token::AttributeToken;
@@ -29,38 +28,39 @@ const DOUBLE_QUOTE_BYTE: u8 = b'"';
 
 const BACK_SLASH_BYTE: u8 = b'\\';
 
-#[rustfmt::skip]
-pub fn parse_decimal(input: &str) -> IResult<&str, &str> {
-    recognize(
-        many1(
-            terminated(
-                one_of("0123456789"),
-                many0(char('_')),
-            )
-        )
-    ).parse(input)
+fn parse_decimal(input: &str) -> IResult<&str, u64> {
+    let mut value = 0_u64;
+    let mut len = 0;
+    for byte in input.bytes() {
+        match byte {
+            b'0'..=b'9' => {
+                value = value
+                    .checked_mul(10)
+                    .and_then(|n| n.checked_add(u64::from(byte - b'0')))
+                    .ok_or_else(|| {
+                        nom::Err::Error(Error::new(input, ErrorKind::MapRes))
+                    })?;
+            }
+            b'_' if len > 0 => {}
+            _ => break,
+        }
+        len += 1;
+    }
+    if len == 0 {
+        return Err(nom::Err::Error(Error::new(input, ErrorKind::Digit)));
+    }
+    Ok((&input[len..], value))
 }
 
-#[rustfmt::skip]
-pub fn parse_positive_number(input: &str) -> IResult<&str, usize> {
-    map_res(
-        preceded(
-            opt(char('+')),
-            parse_decimal,
-        ),
-        |res| res.replace('_', "").parse(),
-    ).parse(input)
+pub fn parse_positive_number(input: &str) -> IResult<&str, u64> {
+    preceded(opt(char('+')), parse_decimal).parse(input)
 }
 
-#[rustfmt::skip]
 pub fn parse_negative_number(input: &str) -> IResult<&str, isize> {
-    map(
-        preceded(
-            char('-'),
-            parse_positive_number,
-        ),
-        |positive| -(positive as isize),
-    ).parse(input)
+    map_res(preceded(char('-'), parse_positive_number), |n| {
+        isize::try_from(-i128::from(n))
+    })
+    .parse(input)
 }
 
 #[rustfmt::skip]
@@ -81,22 +81,18 @@ pub fn parse_comparison(input: &str) -> IResult<&str, Comparison> {
 }
 
 fn parse_signed_delta(input: &str) -> IResult<&str, Duration> {
-    let (input, sign) = ws(alt((char('+'), char('-')))).parse(input)?;
-    let (input, number) = parse_positive_number(input)?;
-    let (input, time_unit) = parse_time_unit(input)?;
-
-    let mut duration = time_unit.to_duration(number as i64);
-    if sign == '-' {
-        duration = -duration;
-    }
-
-    Ok((input, duration))
+    let (input, sign) = ws(one_of("+-")).parse(input)?;
+    cut(map_opt((parse_positive_number, parse_time_unit), move |(number, unit)| {
+        let number = i64::try_from(number).ok()?;
+        unit.to_duration(if sign == '-' { -number } else { number })
+    }))
+    .parse(input)
 }
 
 pub fn parse_duration(input: &str) -> IResult<&str, Duration> {
     let (input, _) = ws(tag("now")).parse(input)?;
     let (input, duration) = opt(parse_signed_delta).parse(input)?;
-    let duration = duration.unwrap_or_else(|| TimeUnit::Second.to_duration(0));
+    let duration = duration.unwrap_or_default();
 
     Ok((input, duration))
 }
@@ -190,10 +186,10 @@ pub fn parse_pattern(input: &str) -> IResult<&str, MatchPattern> {
     alt((parse_regex_pattern, parse_glob_pattern)).parse(input)
 }
 
-fn compile_regex<'a, 'b>(
+fn compile_regex<'a>(
     input: &'a str,
     ignore_case: bool,
-    pattern: &'b str,
+    pattern: &str,
 ) -> IResult<&'a str, MatchPattern> {
     match RegexBuilder::new(pattern).case_insensitive(ignore_case).build() {
         Ok(rx) => Ok((input, MatchPattern::Regex(rx))),
@@ -213,13 +209,16 @@ mod test_primitives {
     use super::*;
 
     #[test]
-    fn test_number() {
+    fn number() {
         assert_eq!(parse_negative_number("-12_3_ "), Ok((" ", -123)));
         assert_eq!(parse_positive_number("12_3_ "), Ok((" ", 123)));
+        assert_eq!(parse_negative_number(&isize::MIN.to_string()), Ok(("", isize::MIN)));
+        let below_min = isize::MIN.unsigned_abs() + 1;
+        assert!(parse_negative_number(&format!("-{below_min}")).is_err());
     }
 
     #[test]
-    fn test_comparison() {
+    fn comparison() {
         assert_eq!(parse_comparison("<=<="), Ok(("<=", Comparison::Lte)));
         assert_eq!(parse_comparison("<"), Ok(("", Comparison::Lt)));
         assert_eq!(parse_comparison(">="), Ok(("", Comparison::Gte)));
@@ -229,13 +228,13 @@ mod test_primitives {
     }
 
     #[test]
-    fn test_parse_time_unit() {
+    fn time_unit() {
         assert_eq!(parse_time_unit("minute"), Ok(("", TimeUnit::Minute)));
         assert!(parse_time_unit("minu").is_err());
     }
 
     #[test]
-    fn test_parse_size_unit() {
+    fn size_unit() {
         assert_eq!(parse_size_unit("Kb"), Ok(("", SizeUnit::Kilobyte)));
         assert!(parse_size_unit("k").is_err());
 
@@ -243,19 +242,32 @@ mod test_primitives {
     }
 
     #[test]
-    fn test_parse_filter() {
+    fn attribute_name() {
         assert_eq!(parse_attribute_name("size"), Ok(("", AttributeToken::Size)));
         assert!(parse_attribute_name("s").is_err());
     }
 
     #[test]
-    fn test_parse_duration() {
+    fn duration() {
         assert_eq!(parse_duration("now - 1d"), Ok(("", Duration::days(-1))));
         assert_eq!(parse_duration("now"), Ok(("", Duration::days(0))));
+        for (unit, scale) in [("s", 1), ("m", 60), ("h", 3600), ("d", 86400)] {
+            let max = Duration::MAX.num_seconds() / scale;
+            for sign in [-1, 1] {
+                let limit = sign * max;
+                assert_eq!(
+                    parse_duration(&format!("now {limit:+}{unit}")),
+                    Ok(("", Duration::seconds(limit * scale)))
+                );
+                let overflow = limit + sign;
+                assert!(parse_duration(&format!("now {overflow:+}{unit}")).is_err());
+            }
+        }
+        assert!(parse_duration("now +18446744073709551615s").is_err());
     }
 
     #[test]
-    fn test_parse_glob_pattern() {
+    fn glob_pattern() {
         fn g(pattern: &str) -> MatchPattern {
             MatchPattern::Glob(Glob::new(pattern).unwrap().compile_matcher())
         }
@@ -277,7 +289,7 @@ mod test_primitives {
     }
 
     #[test]
-    fn test_parse_glob_ignore_case_pattern() {
+    fn case_insensitive_glob() {
         fn g(pattern: &str) -> MatchPattern {
             GlobBuilder::new(pattern).case_insensitive(true).build().unwrap().into()
         }
@@ -286,7 +298,7 @@ mod test_primitives {
     }
 
     #[test]
-    fn test_parse_regex_pattern() {
+    fn regex_pattern() {
         fn r(pattern: &str) -> MatchPattern {
             MatchPattern::Regex(Regex::new(pattern).unwrap())
         }
@@ -300,7 +312,7 @@ mod test_primitives {
     }
 
     #[test]
-    fn test_parse_regex_ignore_case_pattern() {
+    fn case_insensitive_regex() {
         fn r(pattern: &str) -> MatchPattern {
             RegexBuilder::new(pattern).case_insensitive(true).build().unwrap().into()
         }
@@ -309,7 +321,7 @@ mod test_primitives {
     }
 
     #[test]
-    fn test_parse_pattern_till_first_space() {
+    fn pattern_till_first_space() {
         assert_eq!(parse_pattern_till_first_space("sample"), Ok(("", (false, "sample"))));
     }
 }

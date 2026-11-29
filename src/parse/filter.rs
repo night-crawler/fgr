@@ -1,7 +1,7 @@
 use std::fmt::{Debug, Display, Formatter};
 use std::fs::Permissions;
 use std::ops::Not;
-use std::os::unix::prelude::PermissionsExt;
+use std::os::unix::prelude::PermissionsExt as _;
 
 use chrono::Duration;
 use strum_macros::IntoStaticStr;
@@ -13,7 +13,7 @@ use crate::parse::match_pattern::MatchPattern;
 #[derive(Eq, PartialEq, Clone, IntoStaticStr)]
 pub enum Filter {
     Size {
-        value: usize,
+        value: u64,
         comparison: Comparison,
     },
     Depth {
@@ -123,7 +123,7 @@ impl Not for Filter {
 }
 
 impl Filter {
-    pub fn weight(&self) -> usize {
+    pub const fn weight(&self) -> usize {
         match self {
             Filter::Name { value, .. } => match value {
                 MatchPattern::Regex(_) => 2,
@@ -186,9 +186,7 @@ impl Display for Filter {
                 write!(f, "{comparison} {}", unix_mode::to_string(value.mode()))
             }
             #[cfg(test)]
-            Self::Bool { comparison: _, value } => {
-                write!(f, "{}", &format!("{value}")[..1])
-            }
+            Self::Bool { value, .. } => f.write_str(if *value { "t" } else { "f" }),
         }
     }
 }

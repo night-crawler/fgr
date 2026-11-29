@@ -2,14 +2,14 @@ use nnf::parse_tree::ExpressionNode;
 use nnf::{e_and, e_leaf, e_not, e_or};
 use nom::multi::many0;
 use nom::{
-    IResult, Parser, branch::alt, bytes::complete::tag, character::complete::char,
+    IResult, Parser as _, branch::alt, bytes::complete::tag, character::complete::char,
     combinator::map, sequence::delimited,
 };
 
 use crate::errors::GenericError;
 use crate::parse::filter::Filter;
 use crate::parse::primitives::parse_attribute_name;
-use crate::parse::traits::GenericParser;
+use crate::parse::traits::GenericParser as _;
 use crate::parse::util::ws;
 
 pub mod attribute_token;
@@ -85,10 +85,10 @@ fn parse_operator(
     }
 }
 
-pub fn parse_root(input: &str) -> Result<ExpressionNode<Filter>, GenericError> {
+pub fn query(input: &str) -> Result<ExpressionNode<Filter>, GenericError> {
     let (remainder, expression) = parse_or(input)?;
     if !remainder.trim().is_empty() {
-        return Err(GenericError::SomeTokensWereNotParsed(remainder.to_string()));
+        return Err(GenericError::SomeTokensWereNotParsed(remainder.to_owned()));
     }
 
     Ok(expression)
@@ -106,7 +106,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn test_parse_size() {
+    fn size() {
         assert_eq!(
             parse_attribute("size <= 1 B"),
             Ok(("", e_leaf!(Filter::Size { value: 1, comparison: Comparison::Lte })))
@@ -119,7 +119,7 @@ mod test {
     }
 
     #[test]
-    fn test_parse_time() {
+    fn time() {
         assert_eq!(
             parse_attribute("mtime <= now - 2d"),
             Ok((
@@ -144,7 +144,7 @@ mod test {
     }
 
     #[test]
-    fn test_parse_name() {
+    fn name() {
         assert_eq!(
             parse_attribute("name = '.*sa mple*.json'"),
             Ok((
@@ -169,7 +169,7 @@ mod test {
     }
 
     #[test]
-    fn test_parse_depth() {
+    fn depth() {
         assert_eq!(
             parse_attribute("depth != 2"),
             Ok(("", e_leaf!(Filter::Depth { value: 2, comparison: Comparison::Neq })))
@@ -177,7 +177,7 @@ mod test {
     }
 
     #[test]
-    fn test_parse_file_type() {
+    fn file_type() {
         assert_eq!(
             parse_attribute("type != vid"),
             Ok((
@@ -193,7 +193,7 @@ mod test {
     #[test]
     fn parse_sample_1() {
         let input = "name = aaaa and mtime <= now - 1d and size <= 1B and not (not type = vid and size >= 2B or size != 3B) or size = 4B";
-        let result = parse_root(input);
+        let result = query(input);
 
         assert!(result.is_ok());
     }
@@ -201,21 +201,21 @@ mod test {
     #[test]
     fn parse_sample_2() {
         let input = "name = .*sample.*' and not (name = '.*.xml' or name = '.*.html')";
-        let result = parse_root(input);
+        let result = query(input);
         assert!(result.is_ok());
     }
 
     #[test]
     fn parse_sample_3() {
         let input = "name=*s* and perm=777 or (name=*rs and contains = *birth*)";
-        let result = parse_root(input);
+        let result = query(input);
         assert!(result.is_ok());
     }
 
     #[test]
     fn parse_sample_4() {
         let input = "name=*s* and perm=777 or (   name=*rs and contains = *birth*  )";
-        let result = parse_root(input);
+        let result = query(input);
         assert!(result.is_ok());
     }
 }

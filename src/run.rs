@@ -1,14 +1,13 @@
 use std::io::{LineWriter, Stderr, Stdout, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStrExt as _;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ignore::{DirEntry, WalkState};
 
-use crate::config::Config;
 use crate::evaluate::execution_manager::ExecutionManager;
-use crate::{Evaluate, GenericError};
+use crate::{Evaluate as _, GenericError};
 
 #[derive(Eq, PartialEq)]
 pub enum ProcessStatus {
@@ -30,7 +29,7 @@ pub fn spawn_senders(
     sender: kanal::Sender<EntryMessage>,
     parallel_walker: ignore::WalkParallel,
 ) {
-    parallel_walker.run(|| {
+    parallel_walker.run(move || {
         let status = Arc::clone(status);
         let sender = sender.clone();
 
@@ -41,11 +40,8 @@ pub fn spawn_senders(
                 return WalkState::Quit;
             }
 
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(_) => {
-                    return WalkState::Continue;
-                }
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
             };
 
             let eval_result = plan.evaluate(&entry);
@@ -111,7 +107,7 @@ pub struct EntryReceiver {
 
 impl EntryReceiver {
     pub fn new(
-        config: Config,
+        print0: bool,
         stdout_capacity: usize,
         stderr_capacity: usize,
         receiver: kanal::Receiver<EntryMessage>,
@@ -121,7 +117,7 @@ impl EntryReceiver {
         let stdout = LineWriter::with_capacity(stdout_capacity, std::io::stdout());
         let stderr = LineWriter::with_capacity(stderr_capacity, std::io::stderr());
 
-        let separator = if config.print0 { b'\0' } else { b'\n' };
+        let separator = if print0 { b'\0' } else { b'\n' };
 
         Self {
             separator,

@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::Permissions;
-use std::os::unix::prelude::{FileTypeExt, MetadataExt};
+use std::os::unix::prelude::{FileTypeExt as _, MetadataExt as _};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -26,12 +26,11 @@ impl DirEntryWrapperExt for DirEntry {
             EntryType::StdIn
         } else {
             match self.file_type() {
-                None => EntryType::Unknown,
                 Some(ft) if ft.is_socket() => EntryType::Socket,
                 Some(ft) if ft.is_block_device() => EntryType::BlockDevice,
                 Some(ft) if ft.is_char_device() => EntryType::CharDevice,
                 Some(ft) if ft.is_fifo() => EntryType::FIFO,
-                Some(_) => EntryType::Unknown,
+                _ => EntryType::Unknown,
             }
         }
     }
@@ -44,8 +43,8 @@ impl DirEntryWrapperExt for DirEntry {
         self.path()
     }
 
-    fn get_size(&self) -> usize {
-        self.path().metadata().map(|metadata| metadata.len() as usize).unwrap_or(0)
+    fn get_size(&self) -> u64 {
+        self.path().metadata().map_or(0, |metadata| metadata.len())
     }
 
     fn get_depth(&self) -> usize {

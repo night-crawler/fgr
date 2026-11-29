@@ -2,12 +2,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ignore::WalkBuilder;
-use nnf::traits::Render;
+use nnf::traits::Render as _;
 
 use crate::config::Config;
 use crate::errors::GenericError;
 use crate::evaluate::traits::Evaluate;
-use crate::parse::parse_root;
 use crate::run::{EntryReceiver, ProcessStatus, set_int_handler, spawn_senders};
 
 pub mod config;
@@ -62,7 +61,7 @@ fn main() {
     spawn_senders(&status, &config.execution_manager, sender, walk);
 
     let entry_receiver = EntryReceiver::new(
-        config,
+        config.print0,
         1024 * 10,
         1024 * 10,
         receiver,

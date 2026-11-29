@@ -10,7 +10,7 @@ pub trait DirEntryWrapperExt {
     fn get_entry_type(&self) -> EntryType;
     fn get_name(&self) -> &OsStr;
     fn get_path(&self) -> &Path;
-    fn get_size(&self) -> usize;
+    fn get_size(&self) -> u64;
     fn get_depth(&self) -> usize;
 
     fn get_mtime(&self) -> Result<SystemTime, GenericError>;

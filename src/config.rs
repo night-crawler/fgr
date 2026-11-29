@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 use crate::evaluate::execution_manager::ExecutionManager;
-use crate::{GenericError, parse_root};
+use crate::{GenericError, parse};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -147,7 +147,7 @@ impl Config {
 
         Ok(Config {
             start_dirs,
-            execution_manager: ExecutionManager::new(parse_root(&args.expression)?),
+            execution_manager: ExecutionManager::new(parse::query(&args.expression)?),
 
             threads: args.threads,
 

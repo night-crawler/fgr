@@ -1,17 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs::Permissions;
-use std::ops::Deref;
-use std::os::unix::prelude::PermissionsExt;
+use std::os::unix::prelude::PermissionsExt as _;
 
 use chrono::Duration;
 use lazy_static::lazy_static;
-use nom::branch::alt;
-use nom::character::complete::{alphanumeric1, digit1, multispace0};
-use nom::combinator::{map, map_res, opt};
+use nom::character::complete::{alphanumeric1, digit1};
+use nom::combinator::{map_opt, map_res};
 use nom::error::ErrorKind;
-use nom::sequence::terminated;
-use nom::{IResult, Parser};
-use uzers::{Groups, Users, UsersCache};
+use nom::{IResult, Parser as _};
+use uzers::{Groups as _, Users as _, UsersCache};
 
 use crate::parse::comparison::Comparison;
 use crate::parse::filter::Filter;
@@ -27,34 +24,11 @@ use crate::{GenericError, mk_filter_enum};
 lazy_static! {
     static ref SORTED_IDENTIFIERS: BTreeMap<&'static str, &'static str> =
         prepare_enum_map::<AttributeToken>();
-
-    // SAFETY: We will not share the UserCache instance and use it once while parsing a query
-    // in the main thread
-    static ref USERS: UnsafeWrapper<UsersCache> = unsafe {
-        UnsafeWrapper::new(UsersCache::new())
-    };
 }
 
-struct UnsafeWrapper<T> {
-    inner: T,
+thread_local! {
+    static USERS: UsersCache = UsersCache::new();
 }
-
-impl<T> Deref for UnsafeWrapper<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl<T> UnsafeWrapper<T> {
-    unsafe fn new(inner: T) -> Self {
-        Self { inner }
-    }
-}
-
-unsafe impl<T> Send for UnsafeWrapper<T> {}
-unsafe impl<T> Sync for UnsafeWrapper<T> {}
 
 #[cfg(not(test))]
 mk_filter_enum!(AttributeToken, ATTRIBUTE_TOKEN_ALIASES, [
@@ -111,27 +85,26 @@ fn filter_eq_neq(input: &str, comparison: Comparison) -> IResult<&str, Compariso
 }
 
 fn get_user(name: &str) -> Result<u32, GenericError> {
-    if let Some(value) = USERS.get_user_by_name(name).map(|user| user.uid() as u32) {
-        return Ok(value);
-    }
-
-    Err(GenericError::WrongTokenType(name.to_string()))
+    USERS
+        .with(|users| users.get_user_by_name(name).map(|user| user.uid()))
+        .ok_or_else(|| GenericError::WrongTokenType(name.to_owned()))
 }
 
 fn get_group(name: &str) -> Result<u32, GenericError> {
-    if let Some(value) = USERS.get_group_by_name(name).map(|user| user.gid() as u32) {
-        return Ok(value);
-    }
-
-    Err(GenericError::WrongTokenType(name.to_string()))
+    USERS
+        .with(|users| users.get_group_by_name(name).map(|group| group.gid()))
+        .ok_or_else(|| GenericError::WrongTokenType(name.to_owned()))
 }
 
 fn parse_user_or_group(
     f: fn(&str) -> Result<u32, GenericError>,
 ) -> impl FnMut(&str) -> IResult<&str, u32> {
     move |input: &str| {
-        alt((map(parse_positive_number, |num| num as u32), map_res(alphanumeric1, f)))
-            .parse(input)
+        if input.starts_with(|ch: char| ch.is_ascii_digit() || ch == '+') {
+            map_res(parse_positive_number, u32::try_from).parse(input)
+        } else {
+            map_res(alphanumeric1, f).parse(input)
+        }
     }
 }
 
@@ -181,16 +154,18 @@ impl GenericParser for AttributeToken {
             }
             Self::Size => {
                 let (input, comparison) = parse_comparison(input)?;
-                let (input, number) =
-                    terminated(parse_positive_number, opt(multispace0)).parse(input)?;
-                let (input, unit) = parse_size_unit(input)?;
-                let num_bytes = unit.to_bytes(number);
+                let (input, value) = map_opt(
+                    (parse_positive_number, parse_size_unit),
+                    |(number, unit)| unit.to_bytes(number),
+                )
+                .parse(input)?;
 
-                (input, Filter::Size { value: num_bytes, comparison })
+                (input, Filter::Size { value, comparison })
             }
             Self::Depth => {
                 let (input, comparison) = parse_comparison(input)?;
-                let (input, value) = ws(parse_positive_number).parse(input)?;
+                let (input, value) =
+                    ws(map_res(parse_positive_number, usize::try_from)).parse(input)?;
 
                 (input, Filter::Depth { value, comparison })
             }
@@ -214,6 +189,7 @@ impl GenericParser for AttributeToken {
 
             #[cfg(test)]
             Self::Bool => {
+                use nom::branch::alt;
                 use nom::bytes::complete::tag;
 
                 let (input, comparison) = parse_comparison(input)?;
@@ -224,5 +200,51 @@ impl GenericParser for AttributeToken {
                 (input, Filter::Bool { value, comparison })
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_owner_ids() {
+        assert_eq!(
+            AttributeToken::User.parse("=+4_294_967_295"),
+            Ok(("", Filter::User { comparison: Comparison::Eq, value: u32::MAX }))
+        );
+        for attribute in [AttributeToken::User, AttributeToken::Group] {
+            assert!(attribute.parse("=4_294_967_296").is_err());
+        }
+    }
+
+    #[test]
+    fn size_limits() {
+        for (unit, scale) in [
+            ("B", 1_u64),
+            ("K", 1_000),
+            ("M", 1_000_000),
+            ("G", 1_000_000_000),
+            ("T", 1_000_000_000_000),
+        ] {
+            let max = u64::MAX / scale;
+            let overflow = u128::from(max) + 1;
+            assert_eq!(
+                AttributeToken::Size.parse(&format!("={max} {unit}")),
+                Ok(("", Filter::Size { comparison: Comparison::Eq, value: max * scale }))
+            );
+            assert!(AttributeToken::Size.parse(&format!("={overflow} {unit}")).is_err());
+        }
+    }
+
+    #[test]
+    fn depth_limits() {
+        let max = usize::MAX;
+        let overflow = max as u128 + 1;
+        assert_eq!(
+            AttributeToken::Depth.parse(&format!("={max}")),
+            Ok(("", Filter::Depth { comparison: Comparison::Eq, value: max }))
+        );
+        assert!(AttributeToken::Depth.parse(&format!("={overflow}")).is_err());
     }
 }

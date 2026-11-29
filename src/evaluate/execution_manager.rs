@@ -17,7 +17,7 @@ impl ExecutionManager {
         Self { root }
     }
 
-    pub fn expression(&self) -> &ExpressionNode<Filter> {
+    pub const fn expression(&self) -> &ExpressionNode<Filter> {
         &self.root
     }
 
@@ -48,15 +48,15 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for ExecutionManager {
 #[cfg(test)]
 mod tests {
     use super::ExecutionManager;
-    use crate::Evaluate;
-    use crate::parse::parse_root;
+    use crate::Evaluate as _;
+    use crate::parse::query;
     use crate::test_utils::DirEntryMock;
     use crate::walk::entry_type::EntryType;
 
     #[test]
     fn cheaper_alternative_skips_unavailable_user_id() {
         let plan =
-            ExecutionManager::new(parse_root("(depth=0 and user=0) or size=1B").unwrap());
+            ExecutionManager::new(query("(depth=0 and user=0) or size=1B").unwrap());
 
         let entry = DirEntryMock::default().set_entry_type(EntryType::File).set_size(1);
         assert!(plan.evaluate(&entry).unwrap());
@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn alternatives_use_max_weight_before_short_circuiting_and() {
         let plan = ExecutionManager::new(
-            parse_root("(depth=0 and user=0) and (size=1B or size=2B)").unwrap(),
+            query("(depth=0 and user=0) and (size=1B or size=2B)").unwrap(),
         );
 
         let entry = DirEntryMock::default().set_entry_type(EntryType::File).set_size(3);

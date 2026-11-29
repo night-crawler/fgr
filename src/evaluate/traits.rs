@@ -1,4 +1,4 @@
-use std::ops::{Neg, Sub};
+use std::ops::{Neg as _, Sub as _};
 use std::time::SystemTime;
 
 use chrono::Duration;
