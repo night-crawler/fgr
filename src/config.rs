@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use nnf::parse_tree::ExpressionNode;
 
-use crate::parse::filter::Filter;
-use crate::{parse_root, GenericError};
+use crate::evaluate::execution_manager::ExecutionManager;
+use crate::{GenericError, parse_root};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -118,7 +117,7 @@ pub struct Args {
 #[derive(Debug)]
 pub struct Config {
     pub start_dirs: Vec<PathBuf>,
-    pub root: ExpressionNode<Filter>,
+    pub execution_manager: ExecutionManager,
 
     pub threads: usize,
 
@@ -146,13 +145,9 @@ impl Config {
             vec![std::env::current_dir()?]
         };
 
-        let mut root = parse_root(&args.expression)?;
-        root = root.to_nnf();
-        root.sort_by_key(|filter| filter.weight());
-
         Ok(Config {
             start_dirs,
-            root,
+            execution_manager: ExecutionManager::new(parse_root(&args.expression)?),
 
             threads: args.threads,
 

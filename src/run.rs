@@ -5,10 +5,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ignore::{DirEntry, WalkState};
-use nnf::parse_tree::ExpressionNode;
 
 use crate::config::Config;
-use crate::parse::filter::Filter;
+use crate::evaluate::execution_manager::ExecutionManager;
 use crate::{Evaluate, GenericError};
 
 #[derive(Eq, PartialEq)]
@@ -27,12 +26,11 @@ pub enum EntryMessage {
 
 pub fn spawn_senders(
     status: &Arc<Mutex<ProcessStatus>>,
-    root_node: &Arc<ExpressionNode<Filter>>,
+    plan: &ExecutionManager,
     sender: kanal::Sender<EntryMessage>,
     parallel_walker: ignore::WalkParallel,
 ) {
     parallel_walker.run(|| {
-        let root = Arc::clone(root_node);
         let status = Arc::clone(status);
         let sender = sender.clone();
 
@@ -50,7 +48,7 @@ pub fn spawn_senders(
                 }
             };
 
-            let eval_result = root.evaluate(&entry);
+            let eval_result = plan.evaluate(&entry);
 
             let message = match eval_result {
                 Ok(matched) if matched => EntryMessage::Success(entry),

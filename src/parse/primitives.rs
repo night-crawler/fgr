@@ -157,10 +157,9 @@ pub fn parse_pattern_till_first_space(input: &str) -> IResult<&str, (bool, &str)
 }
 
 pub fn parse_glob_pattern(input: &str) -> IResult<&str, MatchPattern> {
-    let (input, (ignore_case, pattern)) = alt((
-        parse_ignore_case_quote_escaped_string,
-        parse_pattern_till_first_space,
-    )).parse(input)?;
+    let (input, (ignore_case, pattern)) =
+        alt((parse_ignore_case_quote_escaped_string, parse_pattern_till_first_space))
+            .parse(input)?;
 
     match GlobBuilder::new(pattern).case_insensitive(ignore_case).build() {
         Ok(glob) => Ok((input, glob.into())),

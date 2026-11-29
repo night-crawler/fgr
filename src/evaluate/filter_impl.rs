@@ -6,15 +6,15 @@ use globset::GlobMatcher;
 use lazy_static::lazy_static;
 use timeout_readwrite::TimeoutReader;
 
+use crate::Evaluate;
 use crate::errors::GenericError;
-use crate::evaluate::traits::DurationOffsetExt;
 use crate::evaluate::NOW;
+use crate::evaluate::traits::DurationOffsetExt;
 use crate::parse::comparison::Comparison;
 use crate::parse::file_type::FileType;
 use crate::parse::filter::Filter;
 use crate::walk::entry_type::EntryType;
 use crate::walk::traits::DirEntryWrapperExt;
-use crate::Evaluate;
 
 lazy_static! {
     static ref PAGEMAP_FILTER: GlobMatcher =
@@ -78,7 +78,8 @@ impl<E: DirEntryWrapperExt> Evaluate<E> for Filter {
             }
             Self::Extension { value, comparison } => {
                 if let Some(extension) = entry.get_path().extension() {
-                    Ok(comparison.evaluate(value.is_match(extension.to_string_lossy()), true))
+                    Ok(comparison
+                        .evaluate(value.is_match(extension.to_string_lossy()), true))
                 } else {
                     Ok(comparison.evaluate(false, true))
                 }
@@ -147,12 +148,12 @@ mod tests {
 
     use chrono::Duration;
 
+    use crate::Evaluate;
     use crate::parse::comparison::Comparison;
     use crate::parse::file_type::FileType;
     use crate::parse::filter::Filter;
     use crate::test_utils::DirEntryMock;
     use crate::walk::entry_type::EntryType;
-    use crate::Evaluate;
 
     #[test]
     fn test_name() {

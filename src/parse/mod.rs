@@ -2,8 +2,8 @@ use nnf::parse_tree::ExpressionNode;
 use nnf::{e_and, e_leaf, e_not, e_or};
 use nom::multi::many0;
 use nom::{
-    branch::alt, bytes::complete::tag, character::complete::char, combinator::map,
-    sequence::delimited, IResult, Parser,
+    IResult, Parser, branch::alt, bytes::complete::tag, character::complete::char,
+    combinator::map, sequence::delimited,
 };
 
 use crate::errors::GenericError;
@@ -18,7 +18,6 @@ pub mod file_type;
 pub mod filter;
 pub mod match_pattern;
 pub mod primitives;
-pub mod render;
 pub mod size_unit;
 pub mod time_unit;
 pub mod traits;

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
+use nom::Err::Error;
 use nom::character::complete::multispace0;
 use nom::error::ErrorKind;
 use nom::sequence::delimited;
-use nom::Err::Error;
 use nom::{IResult, Parser};
 use strum::IntoEnumIterator;
 

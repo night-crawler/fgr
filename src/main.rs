@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::errors::GenericError;
 use crate::evaluate::traits::Evaluate;
 use crate::parse::parse_root;
-use crate::run::{set_int_handler, spawn_senders, EntryReceiver, ProcessStatus};
+use crate::run::{EntryReceiver, ProcessStatus, set_int_handler, spawn_senders};
 
 pub mod config;
 pub mod errors;
@@ -31,15 +31,14 @@ fn main() {
     };
 
     if config.print_expression_tree {
-        println!("{}", config.root);
-        println!("{}", config.root.render());
+        let expression = config.execution_manager.expression();
+        println!("{expression}");
+        println!("{}", expression.render());
         std::process::exit(0);
     }
 
     let mut dir_iter = config.start_dirs.iter();
     let first_path = dir_iter.next().unwrap();
-
-    let root_node = Arc::new(config.root.clone());
 
     let mut builder = WalkBuilder::new(first_path);
     builder.standard_filters(config.standard_filters);
@@ -60,7 +59,7 @@ fn main() {
 
     set_int_handler(&status);
 
-    spawn_senders(&status, &root_node, sender, walk);
+    spawn_senders(&status, &config.execution_manager, sender, walk);
 
     let entry_receiver = EntryReceiver::new(
         config,

@@ -5,9 +5,9 @@ use std::fs::Permissions;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::GenericError;
 use crate::walk::entry_type::EntryType;
 use crate::walk::traits::DirEntryWrapperExt;
-use crate::GenericError;
 
 #[derive(Default)]
 pub(crate) struct DirEntryMock {

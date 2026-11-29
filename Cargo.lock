@@ -288,7 +288,6 @@ dependencies = [
  "chrono",
  "clap",
  "ctrlc",
- "dot-writer",
  "globset",
  "ignore",
  "infer",
