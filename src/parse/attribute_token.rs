@@ -10,7 +10,7 @@ use nom::character::complete::{alphanumeric1, digit1, multispace0};
 use nom::combinator::{map, map_res, opt};
 use nom::error::ErrorKind;
 use nom::sequence::terminated;
-use nom::IResult;
+use nom::{IResult, Parser};
 use uzers::{Groups, Users, UsersCache};
 
 use crate::parse::comparison::Comparison;
@@ -22,7 +22,7 @@ use crate::parse::primitives::{
 };
 use crate::parse::traits::GenericParser;
 use crate::parse::util::{prepare_enum_map, ws};
-use crate::{mk_filter_enum, GenericError};
+use crate::{GenericError, mk_filter_enum};
 
 lazy_static! {
     static ref SORTED_IDENTIFIERS: BTreeMap<&'static str, &'static str> =
@@ -130,9 +130,8 @@ fn parse_user_or_group(
     f: fn(&str) -> Result<u32, GenericError>,
 ) -> impl FnMut(&str) -> IResult<&str, u32> {
     move |input: &str| {
-        alt((map(parse_positive_number, |num| num as u32), map_res(alphanumeric1, f)))(
-            input,
-        )
+        alt((map(parse_positive_number, |num| num as u32), map_res(alphanumeric1, f)))
+            .parse(input)
     }
 }
 
@@ -183,7 +182,7 @@ impl GenericParser for AttributeToken {
             Self::Size => {
                 let (input, comparison) = parse_comparison(input)?;
                 let (input, number) =
-                    terminated(parse_positive_number, opt(multispace0))(input)?;
+                    terminated(parse_positive_number, opt(multispace0)).parse(input)?;
                 let (input, unit) = parse_size_unit(input)?;
                 let num_bytes = unit.to_bytes(number);
 
@@ -191,7 +190,7 @@ impl GenericParser for AttributeToken {
             }
             Self::Depth => {
                 let (input, comparison) = parse_comparison(input)?;
-                let (input, value) = ws(parse_positive_number)(input)?;
+                let (input, value) = ws(parse_positive_number).parse(input)?;
 
                 (input, Filter::Depth { value, comparison })
             }
@@ -199,7 +198,8 @@ impl GenericParser for AttributeToken {
                 let (input, comparison) = parse_comparison(input)?;
 
                 let (input, mode) =
-                    map_res(ws(digit1), |value| u32::from_str_radix(value, 8))(input)?;
+                    map_res(ws(digit1), |value| u32::from_str_radix(value, 8))
+                        .parse(input)?;
 
                 let value = Permissions::from_mode(mode);
 
@@ -207,7 +207,7 @@ impl GenericParser for AttributeToken {
             }
             Self::Type => {
                 let (input, comparison) = parse_comparison(input)?;
-                let (input, value) = ws(parse_file_type)(input)?;
+                let (input, value) = ws(parse_file_type).parse(input)?;
 
                 (input, Filter::Type { value, comparison })
             }
@@ -217,7 +217,7 @@ impl GenericParser for AttributeToken {
                 use nom::bytes::complete::tag;
 
                 let (input, comparison) = parse_comparison(input)?;
-                let (input, value) = ws(alt((tag("true"), tag("false"))))(input)?;
+                let (input, value) = ws(alt((tag("true"), tag("false")))).parse(input)?;
 
                 let value = value == "true";
 

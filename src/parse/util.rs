@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use nom::character::complete::multispace0;
-use nom::error::{ErrorKind, ParseError};
+use nom::error::ErrorKind;
 use nom::sequence::delimited;
 use nom::Err::Error;
-use nom::IResult;
+use nom::{IResult, Parser};
 use strum::IntoEnumIterator;
 
 use crate::parse::traits::AliasExt;
@@ -54,14 +54,9 @@ where
     }
 }
 
-#[rustfmt::skip]
-pub fn ws<'a, F: 'a, O, E: ParseError<&'a str>>(inner: F) -> impl FnMut(&'a str) -> IResult<&'a str, O, E>
-    where
-        F: FnMut(&'a str) -> IResult<&'a str, O, E>,
+pub fn ws<'a, F>(inner: F) -> impl Parser<&'a str, Output = F::Output, Error = F::Error>
+where
+    F: Parser<&'a str>,
 {
-    delimited(
-        multispace0,
-        inner,
-        multispace0,
-    )
+    delimited(multispace0, inner, multispace0)
 }

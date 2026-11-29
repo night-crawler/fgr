@@ -1,10 +1,9 @@
 use nnf::parse_tree::ExpressionNode;
 use nnf::{e_and, e_leaf, e_not, e_or};
 use nom::multi::many0;
-use nom::sequence::tuple;
 use nom::{
     branch::alt, bytes::complete::tag, character::complete::char, combinator::map,
-    sequence::delimited, IResult,
+    sequence::delimited, IResult, Parser,
 };
 
 use crate::errors::GenericError;
@@ -34,47 +33,36 @@ fn parse_attribute(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
 
 fn parse_parens(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
     let expressions = delimited(ws(char('(')), parse_or, ws(char(')')));
-    ws(expressions)(input)
+    ws(expressions).parse(input)
 }
 
 fn parse_parens_or_attribute(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    alt((parse_parens, parse_attribute, parse_not))(input)
+    alt((parse_parens, parse_attribute, parse_not)).parse(input)
 }
 
 #[rustfmt::skip]
 fn parse_not(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
-    let (input, _) = ws(tag("not"))(input)?;
+    let (input, _) = ws(tag("not")).parse(input)?;
     map(
         alt((
             parse_attribute,
             parse_parens_or_attribute
         )),
         |expression| e_not!(expression),
-    )(input)
+    ).parse(input)
 }
 
-#[rustfmt::skip]
 fn parse_or(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
     let (input, left) = parse_and(input)?;
-    let (input, expressions) = many0(
-        tuple((
-            ws(tag("or")),
-            parse_and
-        ))
-    )(input)?;
+    let (input, expressions) = many0((ws(tag("or")), parse_and)).parse(input)?;
 
     Ok((input, parse_expression(left, expressions)))
 }
 
-#[rustfmt::skip]
 fn parse_and(input: &str) -> IResult<&str, ExpressionNode<Filter>> {
     let (input, left) = parse_parens_or_attribute(input)?;
-    let (input, expressions) = many0(
-        tuple((
-            ws(tag("and")),
-            parse_and
-        ))
-    )(input)?;
+    let (input, expressions) =
+        many0((ws(tag("and")), parse_parens_or_attribute)).parse(input)?;
 
     Ok((input, parse_expression(left, expressions)))
 }

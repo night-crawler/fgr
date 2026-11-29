@@ -9,8 +9,8 @@ use nom::character::complete::{char, one_of};
 use nom::combinator::{map, map_res, opt, recognize};
 use nom::error::{ErrorKind, FromExternalError};
 use nom::multi::{many0, many1};
-use nom::sequence::{delimited, preceded, terminated, tuple};
-use nom::IResult;
+use nom::sequence::{delimited, preceded, terminated};
+use nom::{IResult, Parser};
 use regex::RegexBuilder;
 
 use crate::parse::attribute_token::AttributeToken;
@@ -38,7 +38,7 @@ pub fn parse_decimal(input: &str) -> IResult<&str, &str> {
                 many0(char('_')),
             )
         )
-    )(input)
+    ).parse(input)
 }
 
 #[rustfmt::skip]
@@ -49,7 +49,7 @@ pub fn parse_positive_number(input: &str) -> IResult<&str, usize> {
             parse_decimal,
         ),
         |res| res.replace('_', "").parse(),
-    )(input)
+    ).parse(input)
 }
 
 #[rustfmt::skip]
@@ -60,7 +60,7 @@ pub fn parse_negative_number(input: &str) -> IResult<&str, isize> {
             parse_positive_number,
         ),
         |positive| -(positive as isize),
-    )(input)
+    ).parse(input)
 }
 
 #[rustfmt::skip]
@@ -77,11 +77,11 @@ pub fn parse_comparison(input: &str) -> IResult<&str, Comparison> {
     map_res(
         ws(recognize(alt(ops))),
         Comparison::try_from,
-    )(input)
+    ).parse(input)
 }
 
 fn parse_signed_delta(input: &str) -> IResult<&str, Duration> {
-    let (input, sign) = ws(alt((char('+'), char('-'))))(input)?;
+    let (input, sign) = ws(alt((char('+'), char('-')))).parse(input)?;
     let (input, number) = parse_positive_number(input)?;
     let (input, time_unit) = parse_time_unit(input)?;
 
@@ -94,27 +94,28 @@ fn parse_signed_delta(input: &str) -> IResult<&str, Duration> {
 }
 
 pub fn parse_duration(input: &str) -> IResult<&str, Duration> {
-    let (input, _) = ws(tag("now"))(input)?;
-    let (input, duration) = opt(parse_signed_delta)(input)?;
+    let (input, _) = ws(tag("now")).parse(input)?;
+    let (input, duration) = opt(parse_signed_delta).parse(input)?;
     let duration = duration.unwrap_or_else(|| TimeUnit::Second.to_duration(0));
 
     Ok((input, duration))
 }
 
 pub fn parse_size_unit(input: &str) -> IResult<&str, SizeUnit> {
-    map_res(ws(parse_enum_alias::<SizeUnit>()), SizeUnit::from_str)(input)
+    map_res(ws(parse_enum_alias::<SizeUnit>()), SizeUnit::from_str).parse(input)
 }
 
 pub fn parse_time_unit(input: &str) -> IResult<&str, TimeUnit> {
-    map_res(ws(parse_enum_alias::<TimeUnit>()), TimeUnit::from_str)(input)
+    map_res(ws(parse_enum_alias::<TimeUnit>()), TimeUnit::from_str).parse(input)
 }
 
 pub fn parse_file_type(input: &str) -> IResult<&str, FileType> {
-    map_res(ws(parse_enum_alias::<FileType>()), FileType::from_str)(input)
+    map_res(ws(parse_enum_alias::<FileType>()), FileType::from_str).parse(input)
 }
 
 pub fn parse_attribute_name(input: &str) -> IResult<&str, AttributeToken> {
-    map_res(ws(parse_enum_alias::<AttributeToken>()), AttributeToken::from_str)(input)
+    map_res(ws(parse_enum_alias::<AttributeToken>()), AttributeToken::from_str)
+        .parse(input)
 }
 
 pub fn parse_first_non_escaped_quote(
@@ -145,7 +146,7 @@ pub fn parse_quote_escaped_string(input: &str) -> IResult<&str, &str> {
         char(DOUBLE_QUOTE_CHAR),
     );
 
-    alt((single_quote, double_quote))(input)
+    alt((single_quote, double_quote)).parse(input)
 }
 
 pub fn parse_pattern_till_first_space(input: &str) -> IResult<&str, (bool, &str)> {
@@ -159,7 +160,7 @@ pub fn parse_glob_pattern(input: &str) -> IResult<&str, MatchPattern> {
     let (input, (ignore_case, pattern)) = alt((
         parse_ignore_case_quote_escaped_string,
         parse_pattern_till_first_space,
-    ))(input)?;
+    )).parse(input)?;
 
     match GlobBuilder::new(pattern).case_insensitive(ignore_case).build() {
         Ok(glob) => Ok((input, glob.into())),
@@ -175,19 +176,19 @@ pub fn parse_ignore_case_quote_escaped_string(
     input: &str,
 ) -> IResult<&str, (bool, &str)> {
     let (input, (ignore_case, pattern)) =
-        tuple((opt(char('i')), parse_quote_escaped_string))(input)?;
+        (opt(char('i')), parse_quote_escaped_string).parse(input)?;
 
     Ok((input, (ignore_case.is_some(), pattern)))
 }
 
 pub fn parse_regex_pattern(input: &str) -> IResult<&str, MatchPattern> {
     let (input, (ignore_case, pattern)) =
-        preceded(char('r'), parse_ignore_case_quote_escaped_string)(input)?;
+        preceded(char('r'), parse_ignore_case_quote_escaped_string).parse(input)?;
     compile_regex(input, ignore_case, pattern)
 }
 
 pub fn parse_pattern(input: &str) -> IResult<&str, MatchPattern> {
-    alt((parse_regex_pattern, parse_glob_pattern))(input)
+    alt((parse_regex_pattern, parse_glob_pattern)).parse(input)
 }
 
 fn compile_regex<'a, 'b>(
