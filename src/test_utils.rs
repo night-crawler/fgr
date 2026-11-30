@@ -5,15 +5,15 @@ use std::fs::Permissions;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::GenericError;
 use crate::walk::entry_type::EntryType;
 use crate::walk::traits::DirEntryWrapperExt;
-use crate::GenericError;
 
 #[derive(Default)]
 pub(crate) struct DirEntryMock {
     pub(crate) entry_type: Option<EntryType>,
     pub(crate) file: Option<PathBuf>,
-    pub(crate) size: Option<usize>,
+    pub(crate) size: Option<u64>,
     pub(crate) depth: Option<usize>,
 
     pub(crate) user_id: Option<u32>,
@@ -24,8 +24,6 @@ pub(crate) struct DirEntryMock {
     pub(crate) btime: Option<SystemTime>,
 
     pub(crate) permissions: Option<Permissions>,
-
-    pub(crate) bool: Option<bool>,
 }
 
 impl DirEntryMock {
@@ -37,7 +35,7 @@ impl DirEntryMock {
         self.file = file.into();
         self
     }
-    pub(crate) fn set_size(mut self, size: usize) -> Self {
+    pub(crate) fn set_size(mut self, size: u64) -> Self {
         self.size = size.into();
         self
     }
@@ -69,11 +67,6 @@ impl DirEntryMock {
         self.permissions = permissions.into();
         self
     }
-
-    pub(crate) fn set_bool(mut self, value: bool) -> Self {
-        self.bool = value.into();
-        self
-    }
 }
 
 impl DirEntryWrapperExt for DirEntryMock {
@@ -89,7 +82,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         self.file.as_ref().unwrap().as_path()
     }
 
-    fn get_size(&self) -> usize {
+    fn get_size(&self) -> u64 {
         self.size.unwrap_or(0)
     }
 
@@ -101,7 +94,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         if let Some(time) = self.mtime {
             Ok(time)
         } else {
-            Err(GenericError::UnknownCommand("sample".to_string()))
+            Err(GenericError::UnknownCommand("sample".to_owned()))
         }
     }
 
@@ -109,7 +102,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         if let Some(time) = self.atime {
             Ok(time)
         } else {
-            Err(GenericError::UnknownCommand("sample".to_string()))
+            Err(GenericError::UnknownCommand("sample".to_owned()))
         }
     }
 
@@ -117,7 +110,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         if let Some(time) = self.btime {
             Ok(time)
         } else {
-            Err(GenericError::UnknownCommand("sample".to_string()))
+            Err(GenericError::UnknownCommand("sample".to_owned()))
         }
     }
 
@@ -125,7 +118,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         if let Some(user_id) = self.user_id {
             Ok(user_id)
         } else {
-            Err(GenericError::UnknownCommand("sample".to_string()))
+            Err(GenericError::UnknownCommand("sample".to_owned()))
         }
     }
 
@@ -133,7 +126,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         if let Some(group_id) = self.group_id {
             Ok(group_id)
         } else {
-            Err(GenericError::UnknownCommand("sample".to_string()))
+            Err(GenericError::UnknownCommand("sample".to_owned()))
         }
     }
 
@@ -141,12 +134,7 @@ impl DirEntryWrapperExt for DirEntryMock {
         if let Some(ref permissions) = self.permissions {
             Ok(permissions.clone())
         } else {
-            Err(GenericError::UnknownCommand("sample".to_string()))
+            Err(GenericError::UnknownCommand("sample".to_owned()))
         }
-    }
-
-    #[cfg(test)]
-    fn get_bool(&self) -> bool {
-        unimplemented!()
     }
 }

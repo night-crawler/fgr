@@ -10,7 +10,7 @@ pub trait DirEntryWrapperExt {
     fn get_entry_type(&self) -> EntryType;
     fn get_name(&self) -> &OsStr;
     fn get_path(&self) -> &Path;
-    fn get_size(&self) -> usize;
+    fn get_size(&self) -> u64;
     fn get_depth(&self) -> usize;
 
     fn get_mtime(&self) -> Result<SystemTime, GenericError>;
@@ -20,7 +20,4 @@ pub trait DirEntryWrapperExt {
     fn get_user_id(&self) -> Result<u32, GenericError>;
     fn get_group_id(&self) -> Result<u32, GenericError>;
     fn get_permissions(&self) -> Result<Permissions, GenericError>;
-
-    #[cfg(test)]
-    fn get_bool(&self) -> bool;
 }

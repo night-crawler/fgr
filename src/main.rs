@@ -1,14 +1,12 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::io::{self, Write as _};
+use std::process::ExitCode;
 
-use ignore::WalkBuilder;
-use nnf::traits::Render;
+use nnf::traits::Render as _;
 
 use crate::config::Config;
 use crate::errors::GenericError;
 use crate::evaluate::traits::Evaluate;
-use crate::parse::parse_root;
-use crate::run::{set_int_handler, spawn_senders, EntryReceiver, ProcessStatus};
+use crate::run::search;
 
 pub mod config;
 pub mod errors;
@@ -21,58 +19,34 @@ pub mod r#macro;
 #[cfg(test)]
 pub mod test_utils;
 
-fn main() {
+fn main() -> ExitCode {
     let config = match Config::build() {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("Failed to build configuration: {:?}", error);
-            std::process::exit(1);
+            let _ =
+                writeln!(io::stderr().lock(), "Failed to build configuration: {error}");
+            return ExitCode::FAILURE;
         }
     };
 
-    if config.print_expression_tree {
-        println!("{}", config.root);
-        println!("{}", config.root.render());
-        std::process::exit(0);
+    match run(config) {
+        Ok(code) => code,
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "fgr: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(config: Config) -> io::Result<ExitCode> {
+    if let Some(walk) = config.walk {
+        return search(walk, config.execution_manager, config.print0);
     }
 
-    let mut dir_iter = config.start_dirs.iter();
-    let first_path = dir_iter.next().unwrap();
-
-    let root_node = Arc::new(config.root.clone());
-
-    let mut builder = WalkBuilder::new(first_path);
-    builder.standard_filters(config.standard_filters);
-    config.hidden.map(|yes| builder.hidden(yes));
-    config.parents.map(|yes| builder.parents(yes));
-    config.ignore.map(|yes| builder.ignore(yes));
-    config.git_ignore.map(|yes| builder.git_ignore(yes));
-    config.git_global.map(|yes| builder.git_global(yes));
-    config.git_exclude.map(|yes| builder.git_exclude(yes));
-    config.same_filesystem.map(|yes| builder.same_file_system(yes));
-
-    builder.threads(config.threads);
-
-    let walk = builder.build_parallel();
-
-    let (sender, receiver) = kanal::unbounded();
-    let status = Arc::new(Mutex::new(ProcessStatus::InProgress));
-
-    set_int_handler(&status);
-
-    spawn_senders(&status, &root_node, sender, walk);
-
-    let entry_receiver = EntryReceiver::new(
-        config,
-        1024 * 10,
-        1024 * 10,
-        receiver,
-        Duration::from_millis(100),
-        &status,
-    );
-
-    let handle = entry_receiver.receive_all();
-
-    let status = handle.join().unwrap();
-    std::process::exit(status);
+    let expression = config.execution_manager.expression();
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{expression}")?;
+    writeln!(stdout, "{}", expression.render())?;
+    stdout.flush()?;
+    Ok(ExitCode::SUCCESS)
 }

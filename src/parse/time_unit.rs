@@ -2,7 +2,7 @@ use chrono::Duration;
 
 use crate::mk_filter_enum;
 
-mk_filter_enum!(TimeUnit, TIME_UNIT_ALIASES, [
+mk_filter_enum!(TimeUnit, [
     Second: "s", "secs",
     Minute: "m", "min", "mins", "minute",
     Hour: "h", "hour",
@@ -10,12 +10,12 @@ mk_filter_enum!(TimeUnit, TIME_UNIT_ALIASES, [
 ]);
 
 impl TimeUnit {
-    pub fn to_duration(&self, value: i64) -> Duration {
+    pub const fn to_duration(&self, value: i64) -> Option<Duration> {
         match self {
-            TimeUnit::Second => Duration::seconds(value),
-            TimeUnit::Minute => Duration::minutes(value),
-            TimeUnit::Hour => Duration::hours(value),
-            TimeUnit::Day => Duration::days(value),
+            Self::Second => Duration::try_seconds(value),
+            Self::Minute => Duration::try_minutes(value),
+            Self::Hour => Duration::try_hours(value),
+            Self::Day => Duration::try_days(value),
         }
     }
 }

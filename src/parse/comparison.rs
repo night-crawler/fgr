@@ -11,7 +11,7 @@ pub enum Comparison {
 }
 
 impl Comparison {
-    pub fn negate(&mut self) {
+    pub const fn negate(&mut self) {
         *self = match self {
             Self::Lt => Self::Gte,
             Self::Gt => Self::Lte,
@@ -19,6 +19,17 @@ impl Comparison {
             Self::Gte => Self::Lt,
             Self::Eq => Self::Neq,
             Self::Neq => Self::Eq,
+        }
+    }
+
+    pub fn evaluate<T: PartialOrd + ?Sized>(&self, left: &T, right: &T) -> bool {
+        match self {
+            Self::Lt => left < right,
+            Self::Gt => left > right,
+            Self::Lte => left <= right,
+            Self::Gte => left >= right,
+            Self::Eq => left == right,
+            Self::Neq => left != right,
         }
     }
 }

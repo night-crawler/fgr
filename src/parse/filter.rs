@@ -1,7 +1,9 @@
 use std::fmt::{Debug, Display, Formatter};
 use std::fs::Permissions;
 use std::ops::Not;
-use std::os::unix::prelude::PermissionsExt;
+use std::os::unix::prelude::PermissionsExt as _;
+use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use chrono::Duration;
 use strum_macros::IntoStaticStr;
@@ -10,10 +12,39 @@ use crate::parse::comparison::Comparison;
 use crate::parse::file_type::FileType;
 use crate::parse::match_pattern::MatchPattern;
 
+#[derive(Eq, PartialEq, Clone)]
+pub struct RelativeTime {
+    offset: Duration,
+    cutoff: SystemTime,
+}
+
+impl RelativeTime {
+    pub fn from_now(offset: Duration) -> Option<Self> {
+        static NOW: LazyLock<SystemTime> = LazyLock::new(SystemTime::now);
+        let magnitude = offset.abs().to_std().ok()?;
+        let cutoff = if offset < Duration::zero() {
+            NOW.checked_sub(magnitude)?
+        } else {
+            NOW.checked_add(magnitude)?
+        };
+        Some(Self { offset, cutoff })
+    }
+
+    pub const fn cutoff(&self) -> &SystemTime {
+        &self.cutoff
+    }
+}
+
+impl Display for RelativeTime {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&self.offset, f)
+    }
+}
+
 #[derive(Eq, PartialEq, Clone, IntoStaticStr)]
 pub enum Filter {
     Size {
-        value: usize,
+        value: u64,
         comparison: Comparison,
     },
     Depth {
@@ -25,11 +56,11 @@ pub enum Filter {
         comparison: Comparison,
     },
     AccessTime {
-        value: Duration,
+        value: RelativeTime,
         comparison: Comparison,
     },
     ModificationTime {
-        value: Duration,
+        value: RelativeTime,
         comparison: Comparison,
     },
     Name {
@@ -123,15 +154,15 @@ impl Not for Filter {
 }
 
 impl Filter {
-    pub fn weight(&self) -> usize {
+    pub const fn weight(&self) -> usize {
         match self {
             Filter::Name { value, .. } => match value {
                 MatchPattern::Regex(_) => 2,
-                MatchPattern::Glob(_) => 1,
+                MatchPattern::Glob { .. } => 1,
             },
             Filter::Extension { value, .. } => match value {
                 MatchPattern::Regex(_) => 2,
-                MatchPattern::Glob(_) => 1,
+                MatchPattern::Glob { .. } => 1,
             },
             Filter::Depth { .. } => 1,
 
@@ -186,9 +217,7 @@ impl Display for Filter {
                 write!(f, "{comparison} {}", unix_mode::to_string(value.mode()))
             }
             #[cfg(test)]
-            Self::Bool { comparison: _, value } => {
-                write!(f, "{}", &format!("{value}")[..1])
-            }
+            Self::Bool { value, .. } => f.write_str(if *value { "t" } else { "f" }),
         }
     }
 }
@@ -196,5 +225,26 @@ impl Display for Filter {
 impl Debug for Filter {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_time_boundaries() {
+        let anchor = RelativeTime::from_now(Duration::zero()).unwrap().cutoff;
+        let max = Duration::MAX.to_std().unwrap();
+        for (offset, expected) in [
+            (Duration::MIN, anchor.checked_sub(max)),
+            (Duration::MAX, anchor.checked_add(max)),
+            (
+                Duration::nanoseconds(-1),
+                anchor.checked_sub(std::time::Duration::from_nanos(1)),
+            ),
+        ] {
+            assert_eq!(RelativeTime::from_now(offset).map(|time| time.cutoff), expected);
+        }
     }
 }

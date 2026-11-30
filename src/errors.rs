@@ -33,17 +33,14 @@ pub enum GenericError {
 }
 
 impl GenericError {
-    pub fn is_fatal(&self) -> bool {
+    pub const fn is_fatal(&self) -> bool {
         match self {
-            GenericError::UnknownSpecifierError(_) => true,
-            GenericError::UnknownCommand(_) => true,
-            GenericError::WrongTokenType(_) => true,
-            GenericError::NomError(_) => true,
-            GenericError::SomeTokensWereNotParsed(_) => true,
-            GenericError::IoError(_) => false,
-            GenericError::IgnoreError(_) => false,
-            GenericError::NotAFile(_) => false,
-            // GenericError::CustomSolverError(_, _) => true
+            Self::UnknownSpecifierError(_)
+            | Self::UnknownCommand(_)
+            | Self::WrongTokenType(_)
+            | Self::NomError(_)
+            | Self::SomeTokensWereNotParsed(_) => true,
+            Self::IoError(_) | Self::IgnoreError(_) | Self::NotAFile(_) => false,
         }
     }
 }

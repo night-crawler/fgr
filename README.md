@@ -69,6 +69,9 @@ fgr /home -e 'perms=777' -p | xargs -0 -n1 | sort
 
 ## Speed
 
+Before walking files, `fgr` orders each pair of conditions by estimated cost.
+Use `-q` to see the planned order.
+
 By default, it acts like the `find` and visits all directories.
 Search by name is quite fast
 
